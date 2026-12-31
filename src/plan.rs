@@ -130,11 +130,15 @@ fn keys(index: &Index) -> Vec<Key> {
         .collect()
 }
 
-/// The plan of exporting `index` without the parts of `cuts`.
+/// The plan of exporting `index` without what `cuts` removes.
 pub fn plan(index: &Index, cuts: &CutList) -> ExportPlan {
+    plan_of(index, cuts.kept(index.len()))
+}
+
+/// The plan of exporting the ranges `kept` of `index` (sorted, disjoint and not touching).
+pub fn plan_of(index: &Index, kept: Vec<Range<u32>>) -> ExportPlan {
     let total = index.len();
     let all = index.packets.len() as u32;
-    let kept = cuts.kept(total);
     let mut out = ExportPlan { removed: total - kept.iter().map(|r| r.len() as u32).sum::<u32>(), ..ExportPlan::default() };
     let keys = keys(index);
     for range in &kept {
@@ -276,6 +280,17 @@ mod tests {
         assert!(p.pieces.is_empty() && p.kept.is_empty());
         assert_eq!(p.removed, 20);
         assert_eq!(p.fate(5), FrameFate::Removed);
+        check(&i, &p);
+    }
+
+    #[test]
+    fn one_of_two_kept_ranges() {
+        let i = closed(4, 10);
+        let kept = cut(&[(10, 30)]).kept(i.len());
+        assert_eq!(kept, [0..10, 30..40]);
+        let p = plan_of(&i, vec![kept[1].clone()]);
+        assert_eq!(p.pieces, [copy(30..40, 30..40)]);
+        assert_eq!((p.copied, p.reencoded, p.removed), (10, 0, 30));
         check(&i, &p);
     }
 

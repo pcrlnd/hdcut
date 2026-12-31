@@ -6,7 +6,7 @@ hdcut cuts parts, mostly commercials, out of mp4, mkv and ts recordings. You mar
 
 Cuts can be made at any frame. Only the frames between a cut and the nearest I frame are encoded again, everything else is copied as it is (see [Export](#export)).
 
-A removed part is not taken out of the timeline. It stays there, marked, and you can move its edges or restore it at any time. Only the export leaves it out, and the opened file is never changed.
+A removed part is not taken out of the timeline. It stays there, marked, and you can move its edges or restore it at any time. Only the export leaves it out, and the opened file is never changed. Instead of what to remove you can also mark [what to keep](#what-to-keep-instead-of-what-to-remove).
 
 hdcut needs ffmpeg and ffprobe to open and export files (see [Requirements](install.md#requirements)).
 
@@ -39,7 +39,8 @@ The same colours and labels are used everywhere:
 | --- | --- |
 | Blue-grey | the frame is copied |
 | Amber, "Re-encoded" | the frame is kept and encoded again |
-| Red, hatched, "Removed" | the frame is left out of the export |
+| Red, hatched, "Removed" | the frame is left out of the export: it is in a part to remove, or outside the parts to keep |
+| Green edges, "Kept" | a part to keep |
 | Dashed outline, "Kept" | a part that is in the list but switched off |
 | Search icon (or a star without icons) before the label | the part was found by commercial detection and has not been moved |
 
@@ -63,11 +64,23 @@ You can also mark a range by dragging on the time ruler with Shift held, or righ
 
 Parts that overlap or touch are merged into one.
 
+### What to keep instead of what to remove
+
+The parts can also be what is kept: the button "Selection: Remove" / "Selection: Keep" in the toolbar, or Edit > Mark what to remove / Mark what to keep, chooses it. Switching turns the parts around, so the result stays the same: the stretches that were kept become the parts, and the other way round. Parts that were switched off are forgotten; Ctrl+Z brings them back. A project remembers the choice.
+
+While you mark what to keep:
+
+- Everything outside the parts is removed. An empty list keeps the whole recording.
+- Delete or X still removes the marked range: it takes it out of what is kept (on an empty list everything else becomes the part to keep). Without marks it deletes the selected part.
+- R keeps the marked range: it becomes a part ("Keep part" in the toolbar). Without marks it switches a switched off part at the position, or the selected one, back on.
+- Detected commercials are still what is removed: the detection adds the programme parts between them.
+- The parts that are switched on are numbered in the list and on the timeline; the [export](#export) can be limited to some of these numbers.
+
 ### The parts list
 
 The list at the right (View > Parts list) shows every part with its start, end, length and origin (Detected or Manual). The end is the time of the first frame after the part. Below the list are the kept and removed lengths and the numbers of frames that will be copied and re-encoded.
 
-Click a part to select it and go to its start. The checkbox switches a part off: it stays in the list but is not removed. The bin button deletes it from the list.
+Click a part to select it and go to its start. The checkbox switches a part off: it stays in the list but does not count, so it is not removed (or, while you mark what to keep, not kept). The bin button deletes it from the list.
 
 ### Fine-tuning
 
@@ -82,9 +95,9 @@ A part that starts and ends at I frames needs little or no encoding. Any other p
 
 ### Restoring
 
-R (Restore) takes the marked range out of all parts. Without marks it deletes the part at the current position, else the selected part, from the list. Delete or X without marks deletes the selected part.
+R (Restore) takes the marked range out of all parts. Without marks it deletes the part at the current position, else the selected part, from the list. Delete or X without marks deletes the selected part. While you mark what to keep, R keeps the marked range instead (see [above](#what-to-keep-instead-of-what-to-remove)).
 
-To keep a part in the list without removing it, switch it off with its checkbox in the list, or right click it and untick "Remove this part at export". "Restore" in the same menu takes the part out of the list, like R. Edit > Clear all parts empties the list.
+To leave a part in the list without it counting, switch it off with its checkbox in the list, or right click it and untick "Remove this part at export" ("Keep this part at export" while you mark what to keep). "Restore" in the same menu ("Delete from the list" while you mark what to keep) takes the part out of the list. Edit > Clear all parts empties the list.
 
 ### Undo and redo
 
@@ -111,12 +124,18 @@ Space or the play button plays from the current position. At the end, or when on
 
 Clicking on the timeline while playing goes on from the new position. Stepping and jumping with the keys pauses.
 
-Choose what happens at the removed parts with "Removed: Skip / Play" in the toolbar, the Playback menu or S:
+Choose what happens at the removed parts with the button "Removed: Skip" / "Removed: Play" in the toolbar (it shows the current choice; a click switches), the Playback menu or S:
 
 - **Skip removed** (the default): playback jumps over them, so you hear and see the result of the cuts.
 - **Play removed**: they are played, with a "Removed" label on the picture.
 
 The label is also shown on a removed frame while paused.
+
+### Playing around the cuts
+
+To check the cuts, play only a few seconds before and after every cut edge (where kept and removed video meet), one edge after the other. So you see the beginning and the end of every removed part, labelled "Removed", with the kept video next to it. Everything else is jumped over, whatever the Removed: Skip / Play choice is. A short removed part plays whole.
+
+The "Play around the cuts" button in the toolbar starts from the beginning; the slider next to it sets 1 to 10 seconds (3 by default). The button with the play and scissors icons below the picture does the same (right click it for the same slider), and so do the Playback menu and C. Shift+C (or Shift+click) starts from the current position. The start and the end of the recording are not cuts. Any seek or stop ends it; C or the button stops it too.
 
 ### Audio
 
@@ -140,7 +159,8 @@ mpv is found automatically; Tools > Tools setup… can set its location. If it i
 
 File > Export... (Ctrl+E) or the Export button opens the export window:
 
-- **Output file**: `<name>_cut.<extension>` next to the opened file, or in the folder of the last export if that was elsewhere. An existing file is overwritten, after the warning shown in the window; the opened file itself is refused.
+- **Output file**: `<name>_cut.<extension>` next to the opened file, or in the folder of the last export if that was elsewhere (with chosen segments, `<name>_cut_<segments>.<extension>`). An existing file is overwritten, after the warning shown in the window; the opened file itself is refused.
+- **Segments to export** (shown when there are at least two): a field and a check box for every segment, to export only some of them. Blank means all; otherwise for example `1-3`, `1, 4-6` or `4-`. While you mark what to keep, the numbers are those of the parts in the list and on the timeline (switched-off parts have none); otherwise the segments are the kept stretches between the removed parts, numbered from the start. The proposed file name gets the numbers, `<name>_cut_1-3.<extension>`, unless you have changed it yourself. "Back" after the export goes on with the next ones, for example one file per episode.
 - **Container**: Same as the source (the default), MKV, MP4 or TS.
 - **Quality of the re-encoded frames**: 0 to 40, default 16. Lower is better and larger.
 
@@ -181,6 +201,7 @@ F1 shows this list in the program.
 | Key | Action |
 | --- | --- |
 | Space | Play / pause |
+| C / Shift+C | Play around the cuts / from the current position |
 | Left / Right | One frame back / forward |
 | Shift+Left / Right | One second back / forward |
 | Ctrl+Left / Right | Ten seconds back / forward |
@@ -189,7 +210,7 @@ F1 shows this list in the program.
 | Home / End | Start / end of the recording |
 | I / O | Set the start / end of a part at the current frame |
 | Delete / X | Remove the marked range, or delete the selected part from the list |
-| R | Restore the marked range, else the part at the position or the selected part |
+| R | Restore or keep the marked range, else the part at the position or the selected part |
 | Esc | Close an open window (detection result, about, shortcuts, changelog, tools); else clear the marks and the selection (closes the export window when no export is running). Editing keys do nothing while such a window is open |
 | Ctrl+Z | Undo |
 | Ctrl+Y / Ctrl+Shift+Z | Redo |

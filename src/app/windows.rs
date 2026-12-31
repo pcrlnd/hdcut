@@ -11,6 +11,8 @@ use std::sync::atomic::Ordering;
 /// Keys and what they do. Modules that add keys add their rows here.
 const SHORTCUTS: &[(&[&str], &str)] = &[
     (&["Space"], tr_mark!("Play / pause")),
+    (&["C"], tr_mark!("Play around the cuts")),
+    (&["Shift+C"], tr_mark!("Play around the cuts from the current position")),
     (&["Left / Right"], tr_mark!("One frame back / forward")),
     (&["Shift+Left / Right"], tr_mark!("One second back / forward")),
     (&["Ctrl+Left / Right"], tr_mark!("Ten seconds back / forward")),
@@ -19,7 +21,7 @@ const SHORTCUTS: &[(&[&str], &str)] = &[
     (&["Home / End"], tr_mark!("Start / end of the recording")),
     (&["I / O"], tr_mark!("Set the start / end of a part at the current frame")),
     (&["Delete / X"], tr_mark!("Remove the marked range, or delete the selected part from the list")),
-    (&["R"], tr_mark!("Restore the marked range or the part at the position")),
+    (&["R"], tr_mark!("Restore or keep the marked range, else the part at the position")),
     (&["Esc"], tr_mark!("Clear the marks and the selection")),
     (&["Ctrl+Z", "Ctrl+Y, Ctrl+Shift+Z"], tr_mark!("Undo / redo")),
     (&["+ / -", tr_mark!("Wheel")], tr_mark!("Zoom the timeline")),

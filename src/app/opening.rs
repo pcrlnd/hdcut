@@ -157,7 +157,7 @@ impl CutApp {
         self.timeline = Default::default();
         let index = Arc::new(index);
         let keys: Vec<u32> = (0..index.len()).filter(|&n| index.is_key(n)).collect();
-        let mut cuts = crate::edit::CutList::default();
+        let mut cuts = crate::edit::CutList::new(self.cfg.selection_mode);
         let (mut position, mut project_path, mut warning) = (0, None, None);
         let mut detector = self.cfg.detector.clone();
         if let Some((file, project)) = project {

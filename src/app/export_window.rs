@@ -1,14 +1,18 @@
 //! The export window: where to write, the container and the quality of the re-encoded frames,
-//! then the progress and the result.
+//! then the progress and the result. The export can be limited to some of the numbered segments.
 
 use super::{CutApp, time};
 use crate::config::ExportContainer;
 use crate::export::{self, Report, Settings};
 use crate::i18n::{tr, trf};
 use crate::icons;
+use crate::index::Index;
 use crate::media::{Container, MediaInfo};
+use crate::plan::{ExportPlan, plan_of};
 use eframe::egui::{self, RichText};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -21,6 +25,15 @@ pub struct ExportUi {
     result: Option<(Result<Report, String>, PathBuf)>,
     /// The file the running job writes.
     output: PathBuf,
+    /// The segments to export as typed; blank: all.
+    segments: String,
+    /// The output file as last proposed: the proposal follows the segments and the container
+    /// until the user changes it.
+    auto_path: String,
+    /// The video that `path` is for.
+    video: PathBuf,
+    /// The plan of the chosen segments, with the index and the ranges it was made of.
+    chosen: Option<(Arc<Index>, Vec<Range<u32>>, ExportPlan)>,
 }
 
 impl ExportUi {
@@ -38,6 +51,9 @@ impl ExportUi {
             self.open = false;
             self.path.clear();
             self.result = None;
+            self.segments.clear();
+            self.auto_path.clear();
+            self.chosen = None;
         }
     }
 
@@ -59,14 +75,78 @@ fn extension(chosen: ExportContainer, media_path: &Path, source: Container) -> S
     }
 }
 
-/// `<folder>/<name>_cut.<extension>`; the folder of the last export when it is still there.
-fn default_output(media: &MediaInfo, chosen: ExportContainer, last_dir: &str) -> PathBuf {
+/// The segment numbers (from 1, sorted, each once) that `text` names out of `count`: numbers and
+/// ranges like `1-3`, `4-` or `-2`, separated by commas, semicolons or spaces. Blank: all of them.
+/// `None`: not valid.
+fn parse_segments(text: &str, count: usize) -> Option<Vec<usize>> {
+    if text.trim().is_empty() {
+        return Some((1..=count).collect());
+    }
+    let number = |s: &str| s.bytes().all(|b| b.is_ascii_digit()).then(|| s.parse::<usize>().ok()).flatten().filter(|n| (1..=count).contains(n));
+    let mut out = Vec::new();
+    for chunk in text.replace('\u{2013}', "-").split([',', ';']) {
+        // Spaces around a hyphen belong to the range.
+        let chunk = chunk.split('-').map(str::trim).collect::<Vec<_>>().join("-");
+        for entry in chunk.split_whitespace() {
+            let (first, last) = match entry.split_once('-') {
+                None => (number(entry)?, number(entry)?),
+                Some(("", "")) => return None,
+                Some((a, b)) => (if a.is_empty() { 1 } else { number(a)? }, if b.is_empty() { count } else { number(b)? }),
+            };
+            if last < first {
+                return None;
+            }
+            out.extend(first..=last);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    (!out.is_empty()).then_some(out)
+}
+
+/// The shortest text of the sorted `numbers`: `1-3,5`.
+fn segments_text(numbers: &[usize]) -> String {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < numbers.len() {
+        let mut j = i;
+        while j + 1 < numbers.len() && numbers[j + 1] == numbers[j] + 1 {
+            j += 1;
+        }
+        out.push(if j == i { numbers[i].to_string() } else { format!("{}-{}", numbers[i], numbers[j]) });
+        i = j + 1;
+    }
+    out.join(",")
+}
+
+/// The chosen segments as ranges to keep: touching ones become one.
+fn joined(ranges: &[Range<u32>]) -> Vec<Range<u32>> {
+    let mut out: Vec<Range<u32>> = Vec::new();
+    for r in ranges {
+        match out.last_mut() {
+            Some(last) if last.end >= r.start => last.end = last.end.max(r.end),
+            _ => out.push(r.clone()),
+        }
+    }
+    out
+}
+
+/// The numbers of the segments to export out of `count`; `None` when the text is not valid. With
+/// fewer than two segments there is nothing to choose and the text is ignored.
+fn chosen_numbers(text: &str, count: usize) -> Option<Vec<usize>> {
+    parse_segments(if count < 2 { "" } else { text }, count)
+}
+
+/// `<folder>/<name>_cut.<extension>`, or `<name>_cut_<segments>.<extension>`; the folder of the
+/// last export when it is still there.
+fn default_output(media: &MediaInfo, chosen: ExportContainer, last_dir: &str, segments: &str) -> PathBuf {
     let dir = Some(Path::new(last_dir))
         .filter(|d| !last_dir.is_empty() && d.is_dir())
         .or_else(|| media.path.parent())
         .unwrap_or(Path::new(""));
     let stem = media.path.file_stem().map_or_else(|| "video".to_owned(), |s| s.to_string_lossy().into_owned());
-    dir.join(format!("{stem}_cut.{}", extension(chosen, &media.path, media.container)))
+    let suffix = if segments.is_empty() { String::new() } else { format!("_{segments}") };
+    dir.join(format!("{stem}_cut{suffix}.{}", extension(chosen, &media.path, media.container)))
 }
 
 /// The file `typed` names: a relative name is in the folder of the video.
@@ -103,14 +183,40 @@ impl CutApp {
     pub(super) fn open_export(&mut self) {
         let Some(doc) = &self.doc else { return };
         if !self.export.running() {
-            self.export.path = default_output(&doc.media, self.cfg.export_container, &self.cfg.export_dir).to_string_lossy().into_owned();
+            self.export.segments.clear();
+            self.export.chosen = None;
+            self.export.path = default_output(&doc.media, self.cfg.export_container, &self.cfg.export_dir, "").to_string_lossy().into_owned();
+            self.export.auto_path = self.export.path.clone();
+            self.export.video = doc.media.path.clone();
             self.export.result = None;
         }
         self.export.open = true;
         self.stop_play();
     }
 
+    /// The plan of the chosen segments; `None` when the typed text is not valid.
+    fn export_plan(&mut self) -> Option<ExportPlan> {
+        let doc = self.doc.as_ref()?;
+        let segments = doc.cuts.segments(doc.index.len());
+        let numbers = chosen_numbers(&self.export.segments, segments.len())?;
+        if numbers.len() == segments.len() {
+            return Some(doc.plan.clone());
+        }
+        let ranges = joined(&numbers.iter().map(|&n| segments[n - 1].clone()).collect::<Vec<_>>());
+        // A plan walks the whole index: not at every frame.
+        if let Some((index, of, plan)) = &self.export.chosen
+            && Arc::ptr_eq(index, &doc.index)
+            && *of == ranges
+        {
+            return Some(plan.clone());
+        }
+        let plan = plan_of(&doc.index, ranges.clone());
+        self.export.chosen = Some((doc.index.clone(), ranges, plan.clone()));
+        Some(plan)
+    }
+
     fn start_export(&mut self) {
+        let Some(plan) = self.export_plan() else { return };
         let Some(doc) = &self.doc else { return };
         let Some(tools) = self.tools.clone() else {
             self.error(tr("Tools were not found"));
@@ -132,7 +238,7 @@ impl CutApp {
         };
         self.export.output = output;
         self.export.result = None;
-        self.export.job = Some(export::start(tools, doc.media.clone(), doc.index.clone(), doc.plan.clone(), settings));
+        self.export.job = Some(export::start(tools, doc.media.clone(), doc.index.clone(), plan, settings));
     }
 
     pub(super) fn poll_export(&mut self) {
@@ -196,12 +302,15 @@ impl CutApp {
     }
 
     fn export_settings(&mut self, ui: &mut egui::Ui) {
+        // After a cancelled export the window can still be about the previous video.
+        if self.doc.as_ref().is_some_and(|d| d.media.path != self.export.video) {
+            self.open_export();
+        }
         let Some(doc) = &self.doc else { return };
         let supported = export::supported(&doc.media);
-        let nothing = doc.plan.kept.is_empty();
-        let kept: f64 = doc.plan.kept.iter().map(|r| time::of(&doc.index, r.end) - time::of(&doc.index, r.start)).sum();
-        let (copied, reencoded) = (doc.plan.copied, doc.plan.reencoded);
         let media = doc.media.clone();
+        let index = doc.index.clone();
+        let segments = doc.cuts.segments(index.len());
 
         if let Err(e) = &supported {
             let text = icons::prefixed(icons::TRIANGLE_ALERT, e);
@@ -222,6 +331,11 @@ impl CutApp {
             ui.label(RichText::new(text).color(ui.visuals().warn_fg_color));
         }
         ui.add_space(8.0);
+        let text_before = self.export.segments.clone();
+        if segments.len() >= 2 {
+            self.segments_field(ui, &index, &segments);
+            ui.add_space(8.0);
+        }
         let before = self.cfg.export_container;
         ui.horizontal(|ui| {
             ui.label(tr("Container"));
@@ -231,9 +345,21 @@ impl CutApp {
                 }
             });
         });
-        if before != self.cfg.export_container && !self.export.path.trim().is_empty() {
-            let ext = extension(self.cfg.export_container, &media.path, media.container);
-            self.export.path = PathBuf::from(self.export.path.trim()).with_extension(ext).to_string_lossy().into_owned();
+        let container_changed = before != self.cfg.export_container;
+        if container_changed || text_before != self.export.segments {
+            let follows = self.export.path == self.export.auto_path;
+            let numbers = chosen_numbers(&self.export.segments, segments.len());
+            if follows && let Some(numbers) = numbers {
+                let suffix = if numbers.len() == segments.len() { String::new() } else { segments_text(&numbers) };
+                self.export.path = default_output(&media, self.cfg.export_container, &self.cfg.export_dir, &suffix).to_string_lossy().into_owned();
+                self.export.auto_path = self.export.path.clone();
+            } else if container_changed && !self.export.path.trim().is_empty() {
+                let ext = extension(self.cfg.export_container, &media.path, media.container);
+                self.export.path = PathBuf::from(self.export.path.trim()).with_extension(ext).to_string_lossy().into_owned();
+                if follows {
+                    self.export.auto_path = self.export.path.clone();
+                }
+            }
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -242,6 +368,13 @@ impl CutApp {
         });
         ui.add(egui::Label::new(RichText::new(tr("Lower is better and larger. Only the frames around the cuts are encoded again; 16 is hard to tell from the source.")).small().weak()).wrap());
         ui.separator();
+        let chosen = self.export_plan();
+        let valid = chosen.is_some();
+        // While the text is not valid: the summary of everything.
+        let Some(plan) = chosen.or_else(|| self.doc.as_ref().map(|d| d.plan.clone())) else { return };
+        let nothing = plan.kept.is_empty();
+        let kept: f64 = plan.kept.iter().map(|r| time::of(&index, r.end) - time::of(&index, r.start)).sum();
+        let (copied, reencoded) = (plan.copied, plan.reencoded);
         egui::Grid::new("export_summary").num_columns(2).spacing([14.0, 2.0]).show(ui, |ui| {
             for (name, value) in [
                 (tr("Kept length"), time::format(kept)),
@@ -257,7 +390,7 @@ impl CutApp {
             ui.label(RichText::new(tr("Everything is removed: there is nothing to export")).color(ui.visuals().error_fg_color));
         }
         ui.add_space(8.0);
-        let ready = supported.is_ok() && !nothing && !self.export.path.trim().is_empty();
+        let ready = supported.is_ok() && valid && !nothing && !self.export.path.trim().is_empty();
         ui.horizontal(|ui| {
             let label = super::menus::rich(icons::FILE_OUTPUT, icons::LIME, tr("Export"), ui);
             if ui.add_enabled(ready, egui::Button::new(label)).clicked() {
@@ -267,6 +400,40 @@ impl CutApp {
                 self.export.open = false;
             }
         });
+    }
+
+    /// The field for the segments to export and a check box for each of them.
+    fn segments_field(&mut self, ui: &mut egui::Ui, index: &Index, segments: &[Range<u32>]) {
+        ui.label(tr("Segments to export"));
+        ui.add(egui::TextEdit::singleline(&mut self.export.segments).hint_text(tr("all, or for example 1-3 or 1, 4-6")).desired_width(f32::INFINITY));
+        let chosen = chosen_numbers(&self.export.segments, segments.len());
+        if chosen.is_none() {
+            let text = trf!("Not valid: use numbers from 1 to {count}, for example 1-3 or 1, 4-6", count = segments.len());
+            ui.add(egui::Label::new(RichText::new(text).color(ui.visuals().error_fg_color)).wrap());
+        }
+        let mut clicked = None;
+        egui::ScrollArea::vertical().id_salt("export_segments").max_height(140.0).auto_shrink([false, true]).show(ui, |ui| {
+            for (k, r) in segments.iter().enumerate() {
+                let n = k + 1;
+                let mut on = chosen.as_ref().is_some_and(|c| c.contains(&n));
+                // The only ticked one stays: an empty text means all.
+                let enabled = chosen.as_ref().is_some_and(|c| !(on && c.len() == 1));
+                let (start, end) = (time::of(index, r.start), time::of(index, r.end));
+                let label = format!("{n}.  {} \u{2013} {}   ({})", time::format(start), time::format(end), time::format(end - start));
+                if ui.add_enabled(enabled, egui::Checkbox::new(&mut on, label)).changed() {
+                    clicked = Some(n);
+                }
+            }
+        });
+        if let (Some(n), Some(mut numbers)) = (clicked, chosen) {
+            match numbers.binary_search(&n) {
+                Ok(at) => {
+                    numbers.remove(at);
+                }
+                Err(at) => numbers.insert(at, n),
+            }
+            self.export.segments = if numbers.len() == segments.len() { String::new() } else { segments_text(&numbers) };
+        }
     }
 
     fn browse_output(&mut self) {
@@ -323,6 +490,7 @@ impl CutApp {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     folder = ui.button(tr("Open folder")).clicked();
+                    back = ui.button(tr("Back")).clicked();
                     close = ui.button(tr("Close")).clicked();
                 });
             }
@@ -340,7 +508,11 @@ impl CutApp {
             self.error(trf!("Could not open the folder: {error}", error = e));
         }
         if back {
-            self.export.result = None;
+            // To the settings, for the next segments: what was typed stays for the same video.
+            match self.doc {
+                Some(_) => self.export.result = None,
+                None => close = true,
+            }
         }
         if close {
             self.export.open = false;
@@ -387,9 +559,34 @@ mod tests {
             subtitles: Vec::new(),
             chapters: Vec::new(),
         };
-        let name = default_output(&media, ExportContainer::Source, "");
+        let name = default_output(&media, ExportContainer::Source, "", "");
         let expected = std::env::current_dir().unwrap().join("sub").join("video_cut.ts");
         assert_eq!(output_path(&name.to_string_lossy(), &media.path), expected);
+        let name = default_output(&media, ExportContainer::Mkv, "", "1-3");
+        assert_eq!(name.file_name().unwrap(), "video_cut_1-3.mkv");
+    }
+
+    #[test]
+    fn typed_segments() {
+        let ok = |text: &str| parse_segments(text, 6).unwrap();
+        assert_eq!(ok("  "), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(ok("1-3"), [1, 2, 3]);
+        assert_eq!(ok("1, 4-6"), [1, 4, 5, 6]);
+        assert_eq!(ok("5;2 2,1 - 2"), [1, 2, 5]);
+        assert_eq!(ok("4 \u{2013} 5"), [4, 5]);
+        assert_eq!(ok("4-"), [4, 5, 6]);
+        assert_eq!(ok("-2"), [1, 2]);
+        for text in ["a", "0", "7", "3-1", "-", ",;", "+1", "1-2-3", "1-9999999999", "99999999999999999999999"] {
+            assert_eq!(parse_segments(text, 6), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn segments_as_text_and_ranges() {
+        assert_eq!(segments_text(&[]), "");
+        assert_eq!(segments_text(&[1, 2, 3, 5]), "1-3,5");
+        assert_eq!(segments_text(&[1, 2, 4, 6]), "1-2,4,6");
+        assert_eq!(joined(&[0..10, 10..20, 30..40]), [0..20, 30..40]);
     }
 
     #[test]

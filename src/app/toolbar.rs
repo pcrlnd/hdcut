@@ -1,9 +1,11 @@
 //! The toolbar above the preview.
 
 use super::menus::rich;
+use super::player::cut_seconds_slider;
 use super::rows::{self, Item};
 use super::CutApp;
 use crate::config::RemovedParts;
+use crate::edit::SelectionMode;
 use crate::i18n::tr;
 use crate::icons;
 use eframe::egui;
@@ -28,11 +30,25 @@ pub(super) fn detect_popup_id() -> egui::Id {
     egui::Id::unique("detect_menu")
 }
 
+/// A button that switches between two states (glyph, colour, text) and is as wide for both.
+/// Returns whether it was clicked.
+fn switch(ui: &mut egui::Ui, states: [(&str, egui::Color32, String); 2], second: bool, hover: &str) -> bool {
+    let texts = states.map(|(glyph, color, text)| rich(glyph, color, &text, ui));
+    let widest = texts
+        .iter()
+        .map(|t| t.clone().into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button).size().x)
+        .fold(0.0, f32::max);
+    let size = egui::vec2(widest + 2.0 * ui.spacing().button_padding.x, 0.0);
+    let [first, other] = texts;
+    let button = egui::Button::new(if second { other } else { first }).min_size(size);
+    ui.add(button).on_hover_text(hover).clicked()
+}
+
 impl CutApp {
     /// The toolbar panel.
     pub(super) fn toolbar(&mut self, ui: &mut egui::Ui) {
         // Every button is an item of its own; those of a group wrap together.
-        let items: [Item; 10] = std::array::from_fn(|key| Item { key, sep: matches!(key, 2 | 6 | 8 | 9), joined: matches!(key, 1 | 3..=5 | 7) });
+        let items: [Item; 12] = std::array::from_fn(|key| Item { key, sep: matches!(key, 2 | 7 | 9 | 10), joined: matches!(key, 1 | 3..=6 | 8 | 11) });
         let style = rows::Style {
             frame: egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(8, 4)),
             separator_line: true,
@@ -62,50 +78,77 @@ impl CutApp {
                 }
             }
             2 => {
+                let keeps = self.keeps();
+                let states = [
+                    (icons::SCISSORS, icons::ROSE, tr("Selection: Remove").to_owned()),
+                    (glyph::CHECK, icons::TEAL, tr("Selection: Keep").to_owned()),
+                ];
+                let hover = if keeps {
+                    tr("The marked parts are kept, the rest is removed. Click to mark what to remove instead")
+                } else {
+                    tr("The marked parts are removed, the rest is kept. Click to mark what to keep instead")
+                };
+                if switch(ui, states, keeps, hover) {
+                    self.set_selection_mode(if keeps { SelectionMode::Remove } else { SelectionMode::Keep });
+                }
+            }
+            3 => {
                 if tool(ui, has, glyph::MARK_START, icons::SKY, tr("Set start"), "I") {
                     self.set_mark_start(self.pos);
                 }
             }
-            3 => {
+            4 => {
                 if tool(ui, has, glyph::MARK_END, icons::SKY, tr("Set end"), "O") {
                     self.set_mark_end(self.pos);
                 }
             }
-            4 => {
+            5 => {
                 let removable = self.selection.is_some();
                 if tool(ui, removable, icons::SCISSORS, icons::ROSE, tr("Remove part"), "Delete / X") {
                     self.remove_marked();
                 }
             }
-            5 => {
+            6 => {
                 let restorable = self.can_restore();
-                if tool(ui, restorable, icons::ERASER, icons::TEAL, tr("Restore"), "R") {
+                let (icon, text) = if self.keeps() { (glyph::CHECK, tr("Keep part")) } else { (icons::ERASER, tr("Restore")) };
+                if tool(ui, restorable, icon, icons::TEAL, text, "R") {
                     self.restore();
                 }
             }
-            6 => {
+            7 => {
                 let undo = self.doc.as_ref().and_then(|d| d.history.undo_kind());
                 let hover = undo.map_or_else(|| "Ctrl+Z".to_owned(), |k| format!("{} (Ctrl+Z)", k.label()));
                 if tool(ui, undo.is_some(), glyph::UNDO, icons::ORANGE, tr("Undo"), &hover) {
                     self.undo();
                 }
             }
-            7 => {
+            8 => {
                 let redo = self.doc.as_ref().and_then(|d| d.history.redo_kind());
                 let hover = redo.map_or_else(|| "Ctrl+Y".to_owned(), |k| format!("{} (Ctrl+Y)", k.label()));
                 if tool(ui, redo.is_some(), glyph::REDO, icons::ORANGE, tr("Redo"), &hover) {
                     self.redo();
                 }
             }
-            8 => self.detect_button(ui),
+            9 => self.detect_button(ui),
+            10 => {
+                let play = self.cfg.removed_parts == RemovedParts::Play;
+                let states = [
+                    (glyph::SKIP, icons::VIOLET, format!("{} {}", tr("Removed:"), tr("Skip"))),
+                    (icons::PLAY, icons::GREEN, format!("{} {}", tr("Removed:"), tr("Play"))),
+                ];
+                let hover = if play {
+                    tr("Playback plays the removed parts and labels them (S)")
+                } else {
+                    tr("Playback jumps over the removed parts (S)")
+                };
+                if switch(ui, states, play, hover) {
+                    self.cfg.removed_parts = if play { RemovedParts::Skip } else { RemovedParts::Play };
+                }
+            }
             _ => {
-                ui.label(tr("Removed:"));
-                let skip = rich(glyph::SKIP, icons::VIOLET, tr("Skip"), ui);
-                ui.selectable_value(&mut self.cfg.removed_parts, RemovedParts::Skip, skip)
-                    .on_hover_text(tr("Playback jumps over the removed parts (S)"));
-                let play = rich(icons::PLAY, icons::GREEN, tr("Play"), ui);
-                ui.selectable_value(&mut self.cfg.removed_parts, RemovedParts::Play, play)
-                    .on_hover_text(tr("Playback plays the removed parts and labels them (S)"));
+                let text = rich(icons::SCISSORS, icons::GREEN, tr("Play around the cuts"), ui);
+                self.around_cuts_button(ui, egui::Button::new(text));
+                cut_seconds_slider(ui, &mut self.cfg.cut_preview_seconds);
             }
         }
     }

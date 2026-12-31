@@ -30,11 +30,13 @@ Options, install locations and manual downloads: [docs/install.md](docs/install.
 
 - opens mp4, mkv and ts recordings and seeks to the exact frame
 - marks parts for removal: they stay on the timeline and are only left out of the export
+- or marks what to keep instead, and switches between the two without changing the result
+- plays a few seconds around every cut, one after the other, to check them
 - re-encodes only what a cut requires (from the preceding I frame up to the next one where a cut falls between P or B frames), copies everything else, and shows which frames will be re-encoded
 - detects commercials with a general detector (modelled on [Comskip](https://github.com/erikkaashoek/Comskip)) or a TV network specific one (OzoneTV), and lets you fine-tune the result
 - shows the picture in a built-in preview or in mpv, started and controlled by hdcut
 - plays marked parts with a "removed" label or jumps over them
-- exports to the source's container, mkv, mp4 or ts
+- exports to the source's container, mkv, mp4 or ts, all of it or only some segments (for example one file per episode)
 - saves the work as a `.hdcut` project file to continue later
 
 [Manual](docs/manual.md) · [Install](docs/install.md) · [Configuration](docs/configuration.md) · [Changelog](changelog.md)

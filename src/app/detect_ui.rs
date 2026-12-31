@@ -114,6 +114,7 @@ impl CutApp {
         let count = found.parts.len();
         // What a manual part leaves of a found range is dropped when shorter than this.
         let min_frames = (MIN_LEFTOVER / doc.index.frame_duration()).round() as u32;
+        let total = doc.index.len();
         let summary = if count == 0 {
             tr("No commercials were found").to_owned()
         } else {
@@ -121,7 +122,7 @@ impl CutApp {
         };
         // An empty result leaves the parts of an earlier run alone.
         if count > 0 {
-            self.edit(Kind::Detect, |c| c.replace_detected(found.parts, min_frames));
+            self.edit(Kind::Detect, |c| c.replace_detected(found.parts, min_frames, total));
             self.selected_part = None;
         }
         self.info(summary.clone());

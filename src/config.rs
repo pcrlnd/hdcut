@@ -1,6 +1,7 @@
 //! `config.toml`, stored next to the executable; inside a macOS app bundle in
 //! `~/Library/Application Support/hdcut` (an update replaces the bundle).
 
+use crate::edit::SelectionMode;
 use crate::i18n::{tr, Lang};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -168,6 +169,10 @@ pub struct Config {
     pub video_decoding: VideoDecoding,
     /// Whether playback jumps over the removed parts or plays them with a label.
     pub removed_parts: RemovedParts,
+    /// Whether the marked parts are removed or kept, for the next opened video.
+    pub selection_mode: SelectionMode,
+    /// Seconds played before and after every cut edge when playing around the cuts, 1 to 10.
+    pub cut_preview_seconds: u32,
     /// Id of the commercial detector used last.
     pub detector: String,
     /// Container of the export: `source`, `mkv`, `mp4` or `ts`.
@@ -202,6 +207,8 @@ impl Default for Config {
             mpv_path: String::new(),
             video_decoding: VideoDecoding::Gpu,
             removed_parts: RemovedParts::Skip,
+            selection_mode: SelectionMode::Remove,
+            cut_preview_seconds: 3,
             detector: DEFAULT_DETECTOR.into(),
             export_container: ExportContainer::Source,
             export_quality: DEFAULT_EXPORT_QUALITY,
@@ -252,6 +259,7 @@ impl Config {
         self.play_volume_db = finite(self.play_volume_db, -40.0, 0.0, 0.0);
         self.export_quality = finite(self.export_quality, 0.0, 40.0, DEFAULT_EXPORT_QUALITY);
         self.preview_fraction = finite(self.preview_fraction, 0.2, 0.85, DEFAULT_PREVIEW_FRACTION);
+        self.cut_preview_seconds = self.cut_preview_seconds.clamp(1, 10);
         if self.detector.trim().is_empty() {
             self.detector = DEFAULT_DETECTOR.into();
         }
@@ -345,18 +353,21 @@ mod tests {
         let d = Config::default();
         assert_eq!((d.video_player, d.video_decoding, d.removed_parts, d.export_container), (VideoPlayer::Builtin, VideoDecoding::Gpu, RemovedParts::Skip, ExportContainer::Source));
         assert_eq!((d.detector.as_str(), d.export_quality, d.preview_fraction), ("general", 16.0, 0.62));
+        assert_eq!((d.selection_mode, d.cut_preview_seconds), (SelectionMode::Remove, 3));
         assert_eq!(Config::parse("").unwrap(), d);
         let c = Config {
             video_player: VideoPlayer::Mpv,
             video_decoding: VideoDecoding::Cpu,
             mpv_path: "/opt/mpv".into(),
             removed_parts: RemovedParts::Play,
+            selection_mode: SelectionMode::Keep,
+            cut_preview_seconds: 7,
             export_container: ExportContainer::Mkv,
             show_waveform: false,
             ..Config::default()
         };
         let text = toml::to_string_pretty(&c).unwrap();
-        for line in ["video_player = \"mpv\"", "video_decoding = \"cpu\"", "mpv_path = \"/opt/mpv\"", "removed_parts = \"play\"", "export_container = \"mkv\""] {
+        for line in ["video_player = \"mpv\"", "video_decoding = \"cpu\"", "mpv_path = \"/opt/mpv\"", "removed_parts = \"play\"", "selection_mode = \"keep\"", "cut_preview_seconds = 7", "export_container = \"mkv\""] {
             assert!(text.contains(line), "{line}");
         }
         assert_eq!(Config::parse(&text).unwrap(), c);
@@ -366,6 +377,9 @@ mod tests {
     fn values_out_of_range_are_clamped() {
         let c = Config::parse("ui_scale = 4000\nplay_volume_db = 7.0\nexport_quality = 99\npreview_fraction = 0.0\ndetector = \"\"").unwrap();
         assert_eq!((c.ui_scale, c.play_volume_db, c.export_quality, c.preview_fraction, c.detector.as_str()), (150, 0.0, 40.0, 0.2, "general"));
+        for (given, seconds) in [(0, 1), (99, 10)] {
+            assert_eq!(Config::parse(&format!("cut_preview_seconds = {given}")).unwrap().cut_preview_seconds, seconds);
+        }
         let c = Config::parse("export_quality = nan\npreview_fraction = inf\nui_scale = 114").unwrap();
         assert_eq!((c.export_quality, c.preview_fraction, c.ui_scale), (16.0, 0.62, 110));
     }

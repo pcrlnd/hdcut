@@ -4,7 +4,7 @@
 
 use super::CutApp;
 use super::tools_window::MpvSearch;
-use crate::config::{RemovedParts, VideoPlayer};
+use crate::config::VideoPlayer;
 use crate::i18n::tr;
 use crate::index::Index;
 use crate::mpv::{self, Action, Client, Clock, Event, Incoming, Kind, Msg, Tracker};
@@ -54,6 +54,7 @@ struct Bridge {
     scheduled: Option<u32>,
     /// The scheduled command is the pause before a removed part that reaches the end.
     pausing: bool,
+    /// The ranges to jump over.
     removed: Vec<Range<u32>>,
     overlay: bool,
     volume: Option<(f32, bool)>,
@@ -218,11 +219,11 @@ impl CutApp {
         }
     }
 
-    /// Plays from `pos` (in skip mode from the end of a removed part it is in).
+    /// Plays from `pos` (when jumping, from the end of a skipped range it is in).
     pub(super) fn mpv_play(&mut self) {
+        let (skipped, skip) = self.skipped();
         let Some(doc) = self.doc.as_ref() else { return };
-        let skip = self.cfg.removed_parts == RemovedParts::Skip;
-        if skip && let Some(r) = doc.cuts.removed().into_iter().find(|r| r.contains(&self.pos)) {
+        if skip && let Some(r) = skipped.into_iter().find(|r| r.contains(&self.pos)) {
             self.pos = r.end.min(doc.index.len().saturating_sub(1));
         }
         let pos = self.pos;
@@ -401,6 +402,7 @@ impl CutApp {
             // The user's speed is the user's.
             Action::ResetSpeed => {}
             Action::UserSeek(t) => {
+                self.player.around_cuts = false;
                 b.unschedule();
                 b.want = None;
                 b.time = Some(t);
@@ -425,17 +427,18 @@ impl CutApp {
 
     /// Brings mpv up to hdcut: position, playing, removed parts, volume and audio stream.
     fn mpv_follow(&mut self) {
-        let skip = self.cfg.removed_parts == RemovedParts::Skip;
+        let (skipped, skip) = self.skipped();
         let volume = (self.cfg.play_volume_db, self.player.muted());
         let stream = self.player.stream;
         let Some(doc) = self.doc.as_ref() else { return };
-        let removed = doc.cuts.removed();
         let pos = self.pos;
-        let gone = removed.iter().any(|r| r.contains(&pos));
+        let gone = doc.cuts.is_removed(pos);
+        // Around the cuts some removed frames are played; those are labelled too.
+        let jumped = skip && skipped.iter().any(|r| r.contains(&pos));
         let Some(b) = self.player.mpv.bridge.as_mut() else { return };
-        if b.removed != removed {
+        if b.removed != skipped {
             b.unschedule();
-            b.removed = removed;
+            b.removed = skipped;
         }
         if !b.loaded {
             self.ctx.request_repaint_after(Duration::from_millis(40));
@@ -468,7 +471,7 @@ impl CutApp {
         } else if !skip {
             b.unschedule();
         }
-        b.label(gone && (!skip || !b.playing));
+        b.label(gone && !(b.playing && jumped));
         if b.volume != Some(volume) {
             b.volume = Some(volume);
             b.send(vec![json!("set_property"), json!("volume"), json!(mpv::volume_of(volume.0))]);

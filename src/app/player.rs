@@ -7,6 +7,7 @@
 
 use super::CutApp;
 use super::colors::Palette;
+use super::menus::rich;
 use super::mpv_bridge::MpvPlayer;
 use super::rows::{self, Item};
 use super::time;
@@ -95,6 +96,30 @@ pub(super) fn segments(index: &Index, removed: &[Range<u32>], from: u32, skip: b
             s
         })
         .collect()
+}
+
+/// What is skipped when playing around the cuts: every frame further than `seconds` from all cut
+/// edges, the boundaries between kept and removed video, whichever side of them it is on. The
+/// removed ranges are sorted, disjoint and never touching.
+pub(super) fn away_from_cuts(index: &Index, removed: &[Range<u32>], seconds: f64) -> Vec<Range<u32>> {
+    let total = index.len();
+    // The boundary at time `t`.
+    let at = |t: f64| if t >= index.end_time() - 1e-6 { total } else { index.frame_at(t.max(0.0)) };
+    let mut out = Vec::new();
+    let mut from = 0;
+    // The ends of the recording are not cuts. The edges are in order, so their windows are too.
+    for e in removed.iter().flat_map(|r| [r.start, r.end]).filter(|&e| e > 0 && e < total) {
+        let t = time_of(index, e);
+        let start = at(t - seconds);
+        if start > from {
+            out.push(from..start);
+        }
+        from = from.max(at(t + seconds));
+    }
+    if from < total {
+        out.push(from..total);
+    }
+    out
 }
 
 /// Seconds of the whole stream.
@@ -502,6 +527,9 @@ pub struct PlayerUi {
     /// not opened by then).
     restart_at: Option<Instant>,
     last_seek: Option<Instant>,
+    /// Only the surroundings of the cuts are played, until the playing stops or the user goes
+    /// elsewhere.
+    pub(super) around_cuts: bool,
     /// The position the player knows of; another `pos` was set from outside.
     pub(super) pos_seen: u32,
     pub(super) mpv: MpvPlayer,
@@ -602,14 +630,23 @@ impl CutApp {
         self.launch(true);
     }
 
+    /// The ranges playback jumps over, and whether it jumps.
+    pub(super) fn skipped(&self) -> (Vec<Range<u32>>, bool) {
+        let Some(doc) = &self.doc else { return (Vec::new(), false) };
+        let removed = doc.cuts.removed(doc.index.len());
+        if self.player.around_cuts {
+            (away_from_cuts(&doc.index, &removed, f64::from(self.cfg.cut_preview_seconds)), true)
+        } else {
+            (removed, self.cfg.removed_parts == RemovedParts::Skip)
+        }
+    }
+
     /// `with_sound`: false when the device has just failed to open.
     fn launch(&mut self, with_sound: bool) {
         self.player.restart_at = None;
         self.player.stop_engine();
         let Some(spec) = self.video_spec() else { return };
-        let Some(doc) = self.doc.as_ref() else { return };
-        let removed = doc.cuts.removed();
-        let skip = self.cfg.removed_parts == RemovedParts::Skip;
+        let (removed, skip) = self.skipped();
         let source = self.sound_source().filter(|_| with_sound);
         let mut rate = None;
         if source.is_some() {
@@ -639,6 +676,9 @@ impl CutApp {
         if self.doc.is_none() {
             return;
         }
+        if !self.is_playing() {
+            self.player.around_cuts = false;
+        }
         if self.player.decoding != Some(self.cfg.video_decoding) {
             if self.player.decoding.is_some() {
                 video::forget_decoders();
@@ -659,6 +699,9 @@ impl CutApp {
         self.poll_output();
         self.apply_volume();
         if self.mpv_poll() {
+            if !self.is_playing() {
+                self.player.around_cuts = false;
+            }
             self.player.halt();
             return;
         }
@@ -674,8 +717,7 @@ impl CutApp {
                 self.ctx.request_repaint_after(at - now);
             }
         }
-        let skip = self.cfg.removed_parts == RemovedParts::Skip;
-        let Some(removed) = self.doc.as_ref().map(|d| d.cuts.removed()) else { return };
+        let (removed, skip) = self.skipped();
         let Some(engine) = self.player.engine.as_mut() else { return };
         if let Some(frame) = engine.edit(removed, skip) {
             self.pos = frame;
@@ -695,6 +737,7 @@ impl CutApp {
             self.no_sound();
         }
         if poll.finished {
+            self.player.around_cuts = false;
             self.player.stop_engine();
         }
         self.ctx.request_repaint_after(Duration::from_millis(8));
@@ -728,6 +771,7 @@ impl CutApp {
 
     fn player_reset(&mut self) {
         self.player.halt();
+        self.player.around_cuts = false;
         self.player.stills = None;
         self.player.shown = None;
         self.player.texture = None;
@@ -759,11 +803,11 @@ impl CutApp {
             self.stop_play();
             return;
         }
+        let (skipped, skip) = self.skipped();
         let Some(doc) = self.doc.as_ref() else { return };
-        // At the end, or with only removed parts left, from the beginning.
-        let skip = self.cfg.removed_parts == RemovedParts::Skip;
+        // At the end, or with only skipped ranges left, from the beginning.
         let len = doc.index.len();
-        if self.pos + 1 >= len || segments(&doc.index, &doc.cuts.removed(), self.pos, skip).is_empty() {
+        if self.pos + 1 >= len || segments(&doc.index, &skipped, self.pos, skip).is_empty() {
             self.pos = 0;
         }
         if self.mpv_active() {
@@ -774,13 +818,75 @@ impl CutApp {
         }
     }
 
+    /// A document with something removed and something kept.
+    pub(super) fn has_cuts(&self) -> bool {
+        self.doc.as_ref().is_some_and(|d| !d.plan.kept.is_empty() && !d.cuts.removed(d.index.len()).is_empty())
+    }
+
+    /// Plays only what is around the cuts, from the start or from the position. Asked again while
+    /// it does, the start variant stops.
+    pub(super) fn play_around_cuts(&mut self, from_here: bool) {
+        let was = self.player.around_cuts;
+        self.stop_play();
+        if was && !from_here {
+            return;
+        }
+        if !self.has_cuts() {
+            self.info(tr("There are no cuts to play"));
+            return;
+        }
+        self.player.around_cuts = true;
+        if !from_here {
+            self.pos = 0;
+        }
+        self.toggle_play();
+    }
+
+    /// The button that plays around the cuts: with Shift from the current position, and with the
+    /// choice of the seconds on a right click.
+    pub(super) fn around_cuts_button(&mut self, ui: &mut Ui, button: egui::Button) {
+        let hint = trf!(
+            "Plays {seconds} s before and after every cut (C)\nShift+click: from the current position\nRight click: how many seconds",
+            seconds = self.cfg.cut_preview_seconds
+        );
+        let enabled = self.has_cuts() || self.player.around_cuts;
+        let response = ui.add_enabled(enabled, button.selected(self.player.around_cuts)).on_hover_text(hint);
+        if response.clicked() {
+            let from_here = ui.input(|i| i.modifiers.shift);
+            self.play_around_cuts(from_here);
+        }
+        // A click on the slider must not close it.
+        egui::Popup::context_menu(&response)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| self.cut_seconds_menu(ui));
+    }
+
+    /// The choice of the seconds played before and after every cut edge, in a menu.
+    pub(super) fn cut_seconds_menu(&mut self, ui: &mut Ui) {
+        // The value is in the label, so nothing moves while dragging.
+        let text = trf!("Around the cuts: {seconds} s", seconds = self.cfg.cut_preview_seconds);
+        let label = rich(icons::TIMER, icons::GREEN, &text, ui);
+        let left = ui.spacing().button_padding.x;
+        ui.horizontal(|ui| {
+            ui.add_space(left);
+            ui.add(egui::Label::new(label).extend());
+        });
+        ui.horizontal(|ui| {
+            ui.add_space(left);
+            ui.spacing_mut().slider_width = 160.0;
+            ui.add(egui::Slider::new(&mut self.cfg.cut_preview_seconds, 1..=10).show_value(false));
+        });
+    }
+
     pub(super) fn stop_play(&mut self) {
+        self.player.around_cuts = false;
         self.player.halt();
         self.mpv_pause();
     }
 
     /// Goes to `frame`; playing goes on from there.
     pub(super) fn seek(&mut self, frame: u32) {
+        self.player.around_cuts = false;
         let len = self.doc.as_ref().map_or(0, |d| d.index.len());
         self.pos = frame.min(len.saturating_sub(1));
         if self.mpv_active() {
@@ -876,6 +982,9 @@ impl CutApp {
                 if button(ui, icons::SKIP_FORWARD, tr("Next cut edge"), next_edge.is_some()) {
                     self.jump_edge(true);
                 }
+                let glyphs = format!("{}{}", icons::PLAY, icons::SCISSORS);
+                let around = egui::Button::new(glyphs).min_size(egui::vec2(28.0, 0.0));
+                self.around_cuts_button(ui, around);
             }
             1 => {
                 // Padded to the widest they get, so nothing moves during playback.
@@ -940,13 +1049,25 @@ impl CutApp {
     }
 }
 
+/// Gives the value of a slider added after this the room of `widest`, so its width stays.
+fn keep_value_width(ui: &mut Ui, widest: &str) {
+    let font = ui.style().drag_value_text_style.resolve(ui.style());
+    let widest = ui.painter().layout_no_wrap(widest.to_owned(), font, egui::Color32::PLACEHOLDER).size().x;
+    ui.spacing_mut().interact_size.x = ui.spacing().interact_size.x.max((widest + 2.0 * ui.spacing().button_padding.x).ceil());
+}
+
 /// The volume slider, its value always as wide as the widest one.
 fn volume_slider(ui: &mut Ui, db: &mut f32) -> egui::Response {
-    let font = ui.style().drag_value_text_style.resolve(ui.style());
-    let widest = ui.painter().layout_no_wrap("-40 dB".to_owned(), font, egui::Color32::PLACEHOLDER).size().x;
-    ui.spacing_mut().interact_size.x = ui.spacing().interact_size.x.max((widest + 2.0 * ui.spacing().button_padding.x).ceil());
+    keep_value_width(ui, "-40 dB");
     ui.spacing_mut().slider_width = 90.0;
     ui.add(egui::Slider::new(db, -40.0..=0.0).suffix(" dB").fixed_decimals(0))
+}
+
+/// The slider of the seconds played around the cuts, its value always as wide as the widest one.
+pub(super) fn cut_seconds_slider(ui: &mut Ui, seconds: &mut u32) -> egui::Response {
+    keep_value_width(ui, "10 s");
+    ui.spacing_mut().slider_width = 70.0;
+    ui.add(egui::Slider::new(seconds, 1..=10).suffix(" s"))
 }
 
 /// The type of the frame and what the export does with it, as wide for every frame.
@@ -1008,10 +1129,11 @@ mod tests {
     #[test]
     fn the_frame_tag_and_volume_keep_their_width() {
         let ctx = egui::Context::default();
-        let (mut tags, mut volumes) = (Vec::new(), Vec::new());
+        let (mut tags, mut volumes, mut seconds) = (Vec::new(), Vec::new(), Vec::new());
         let mut out = ctx.run_ui(Default::default(), |ui| {
             tags.clear();
             volumes.clear();
+            seconds.clear();
             for kind in [Some(FrameKind::I), Some(FrameKind::P), Some(FrameKind::B), None] {
                 for fate in [FrameFate::Copied, FrameFate::Reencoded, FrameFate::Removed] {
                     tags.push(frame_tag(ui, kind, fate).rect.width());
@@ -1020,11 +1142,15 @@ mod tests {
             for mut db in [-40.0, -12.0, -1.0, 0.0] {
                 volumes.push(ui.horizontal(|ui| volume_slider(ui, &mut db)).inner.rect.width());
             }
+            for mut s in [1, 3, 10] {
+                seconds.push(ui.horizontal(|ui| cut_seconds_slider(ui, &mut s)).inner.rect.width());
+            }
         });
         out.textures_delta.clear();
-        assert_eq!((tags.len(), volumes.len()), (12, 4));
+        assert_eq!((tags.len(), volumes.len(), seconds.len()), (12, 4, 3));
         assert!(tags.iter().all(|w| *w == tags[0]), "{tags:?}");
         assert!(volumes.iter().all(|w| (w - volumes[0]).abs() < 0.5), "{volumes:?}");
+        assert!(seconds.iter().all(|w| (w - seconds[0]).abs() < 0.5), "{seconds:?}");
     }
 
     #[test]
@@ -1064,6 +1190,23 @@ mod tests {
         assert_eq!(locate(&i, &s, 0.4), (1, 20));
         assert_eq!(locate(&i, &s, -1.0), (0, 0));
         assert_eq!(locate(&i, &s, 99.0), (2, 99));
+    }
+
+    #[test]
+    fn only_the_surroundings_of_the_cuts_are_played() {
+        let i = index(500);
+        let played = |removed: &[Range<u32>]| frames(&segments(&i, &away_from_cuts(&i, removed, 1.0), 0, true));
+        assert_eq!(away_from_cuts(&i, &[100..200, 300..400], 1.0), [0..75, 125..175, 225..275, 325..375, 425..500]);
+        assert_eq!(played(&[100..200, 300..400]), [75..125, 175..225, 275..325, 375..425]);
+        // Cuts at the very start and end: the ends of the recording are not cuts.
+        assert_eq!(played(&[0..100, 400..500]), [75..125, 375..425]);
+        // Two cuts so close that the whole stretch between them plays.
+        assert_eq!(played(&[100..200, 230..330]), [75..125, 175..255, 305..355]);
+        // A short removed part plays whole.
+        assert_eq!(played(&[100..120]), [75..145]);
+        // No cuts: everything is skipped.
+        assert_eq!(away_from_cuts(&i, &[], 1.0), [0..500]);
+        assert!(played(&[]).is_empty());
     }
 
     #[test]

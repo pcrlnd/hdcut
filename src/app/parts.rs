@@ -1,10 +1,10 @@
-//! The list of the removed parts at the right: switch them on and off, jump to them, type or
+//! The list of the parts at the right: switch them on and off, jump to them, type or
 //! nudge their times, and the totals.
 
 use super::colors::Palette;
 use super::toolbar::glyph;
 use super::{CutApp, rows, time};
-use crate::edit::{Origin, Part};
+use crate::edit::{Origin, Part, SelectionMode};
 use crate::i18n::{tr, trf};
 use crate::icons;
 use eframe::egui::{self, Align, Key, Layout, RichText, Sense, Ui, UiBuilder};
@@ -58,7 +58,12 @@ impl CutApp {
         }
         let Some(doc) = &self.doc else { return };
         if doc.cuts.is_empty() {
-            ui.add(egui::Label::new(RichText::new(tr("No parts yet. Mark a start (I) and an end (O), then remove the part, or detect the commercials.")).weak()).wrap());
+            let text = if doc.cuts.mode() == SelectionMode::Keep {
+                tr("No parts yet, so the whole recording is kept. Mark a start (I) and an end (O), then keep the part, or detect the commercials.")
+            } else {
+                tr("No parts yet. Mark a start (I) and an end (O), then remove the part, or detect the commercials.")
+            };
+            ui.add(egui::Label::new(RichText::new(text).weak()).wrap());
             return;
         }
         let palette = Palette::new(ui.visuals());
@@ -121,13 +126,16 @@ impl CutApp {
         };
         let fill = if selected { palette.selection_fill } else { egui::Color32::TRANSPARENT };
         let stroke = if selected { egui::Stroke::new(1.0, palette.selection) } else { egui::Stroke::new(1.0, egui::Color32::TRANSPARENT) };
+        let keeps = self.keeps();
+        let number = self.doc.as_ref().and_then(|d| d.cuts.number(i)).map(|n| format!("{n}."));
         let row = ui.scope_builder(UiBuilder::new().id_salt(i).sense(Sense::click()), |ui| {
             egui::Frame::new().fill(fill).stroke(stroke).corner_radius(4.0).inner_margin(egui::Margin::symmetric(4, 3)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let mut on = part.on;
-                    if ui.checkbox(&mut on, "").on_hover_text(tr("Remove this part at export")).changed() {
+                    let hint = if keeps { tr("Keep this part at export") } else { tr("Remove this part at export") };
+                    if ui.checkbox(&mut on, "").on_hover_text(hint).changed() {
                         *action = Some(Action::Toggle(i));
                     }
                     self.time_cell(ui, i, true, part.start, start, action);
@@ -147,8 +155,8 @@ impl CutApp {
                         Origin::Manual => (glyph::HAND, tr("Manual")),
                     };
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    let kept = (!part.on).then(|| tr("Kept").to_owned());
-                    for text in [Some(time::format(end - start)), Some(icons::prefixed(mark, name)), kept].into_iter().flatten() {
+                    let off = (!part.on).then(|| if keeps { tr("Removed") } else { tr("Kept") }.to_owned());
+                    for text in [number, Some(time::format(end - start)), Some(icons::prefixed(mark, name)), off].into_iter().flatten() {
                         ui.add(egui::Label::new(RichText::new(text).small().weak()).truncate());
                     }
                 });
@@ -227,7 +235,7 @@ impl CutApp {
             ranges.iter().map(|r| time::of(&doc.index, r.end) - time::of(&doc.index, r.start)).sum()
         };
         let kept = length(&doc.plan.kept);
-        let removed = length(&doc.cuts.removed());
+        let removed = length(&doc.cuts.removed(doc.index.len()));
         egui::Grid::new("totals_grid").num_columns(2).spacing([10.0, 1.0]).show(ui, |ui| {
             for (name, value) in [
                 (tr("Kept"), time::format(kept)),

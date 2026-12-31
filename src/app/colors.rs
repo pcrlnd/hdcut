@@ -1,5 +1,5 @@
 //! The colours of the editor, the same meaning everywhere: red is removed, amber is re-encoded,
-//! the neutral accent is copied.
+//! the neutral accent is copied, green marks the parts to keep.
 
 use crate::index::FrameKind;
 use eframe::egui::{Color32, Visuals};
@@ -8,6 +8,8 @@ pub struct Palette {
     /// Removed parts: lines, hatching and labels.
     pub removed: Color32,
     pub removed_fill: Color32,
+    /// The edges and labels of the parts to keep.
+    pub kept: Color32,
     /// Re-encoded frames.
     pub encoded: Color32,
     pub encoded_fill: Color32,
@@ -45,6 +47,7 @@ impl Palette {
         Palette {
             removed,
             removed_fill: alpha(removed, if dark { 62 } else { 46 }),
+            kept: pick((70, 190, 130), (0, 122, 72)),
             encoded,
             encoded_fill: alpha(encoded, if dark { 120 } else { 110 }),
             copied_fill: pick((52, 67, 86), (196, 211, 230)),

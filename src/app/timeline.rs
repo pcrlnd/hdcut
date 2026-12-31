@@ -1,11 +1,11 @@
 //! The bottom area: an overview of the whole recording and the zoomable timeline with its ruler,
-//! video lane and waveform. Removed parts stay where they are, marked. Only what is visible is
+//! video lane and waveform. What is removed stays where it is, marked. Only what is visible is
 //! drawn.
 
 use super::colors::Palette;
 use super::view::{self, Step, View};
 use super::{CutApp, Document, time};
-use crate::edit::Origin;
+use crate::edit::{Origin, SelectionMode};
 use crate::i18n::{tr, trf};
 use crate::icons;
 use crate::index::FrameKind;
@@ -343,6 +343,7 @@ impl CutApp {
 
     fn timeline_menu(&mut self, ui: &mut Ui) {
         let frame = self.timeline.menu_frame;
+        let keeps = self.keeps();
         let Some(doc) = &self.doc else { return };
         let len = doc.index.len();
         let Some(i) = doc.cuts.part_at(frame) else {
@@ -354,6 +355,10 @@ impl CutApp {
                 self.set_mark_end(frame);
                 ui.close();
             }
+            if keeps && ui.add_enabled(self.selection.is_some(), egui::Button::new(tr("Keep the marked range"))).clicked() {
+                self.restore();
+                ui.close();
+            }
             if ui.add_enabled(self.selection.is_some(), egui::Button::new(tr("Remove the marked range"))).clicked() {
                 self.remove_marked();
                 ui.close();
@@ -363,12 +368,22 @@ impl CutApp {
         let part = doc.cuts.parts()[i];
         let start_key = view::nearest_key(&doc.keys, part.start, len);
         let end_key = view::nearest_key(&doc.keys, part.end, len);
+        // Marks can lie inside a kept part.
+        if keeps && self.selection.is_some() {
+            if ui.button(tr("Remove the marked range")).clicked() {
+                self.remove_marked();
+                ui.close();
+            }
+            ui.separator();
+        }
         let mut on = part.on;
-        if ui.checkbox(&mut on, tr("Remove this part at export")).changed() {
+        let label = if keeps { tr("Keep this part at export") } else { tr("Remove this part at export") };
+        if ui.checkbox(&mut on, label).changed() {
             self.toggle_part(i);
             ui.close();
         }
-        if ui.button(tr("Restore")).clicked() {
+        let delete = if keeps { tr("Delete from the list") } else { tr("Restore") };
+        if ui.button(delete).clicked() {
             self.delete_part(i);
             ui.close();
         }
@@ -438,8 +453,8 @@ impl CutApp {
             let w = (x1 - x0).max(least);
             Rect::from_min_size(pos2(x0.min(rect.right() - w), rect.top()), vec2(w, rect.height()))
         };
-        for p in doc.cuts.parts().iter().filter(|p| p.on) {
-            let r = span(p.start, p.end, 1.5);
+        for removed in doc.cuts.removed(len) {
+            let r = span(removed.start, removed.end, 1.5);
             painter.rect_filled(r, 0.0, palette.removed.gamma_multiply(0.75));
             hatch(painter, r, palette.removed_fill, 6.0);
         }
@@ -521,9 +536,22 @@ impl CutApp {
         }
 
         // Parts, only those in sight.
+        let keeps = doc.cuts.mode() == SelectionMode::Keep;
+        let small = FontId::proportional(11.5);
+        let stripes = palette.removed.gamma_multiply(if cells { 0.28 } else { 0.45 });
+        // Keep mode: what is removed lies between the parts.
+        if keeps {
+            for r in doc.cuts.removed(len).iter().filter(|r| r.end >= first && r.start <= last) {
+                let x0 = screen_x(video, &view, r.start as f64);
+                let x1 = screen_x(video, &view, r.end as f64).max(x0 + 1.5);
+                let shown = Rect::from_min_max(pos2(x0, lanes.top()), pos2(x1, lanes.bottom())).intersect(lanes);
+                painter.rect_filled(shown, 0.0, palette.removed_fill);
+                hatch(&painter, shown, stripes, 10.0);
+                pill(&painter, shown, video.top() + 11.0, tr("Removed"), small.clone(), palette.removed, palette.lane);
+            }
+        }
         let parts = doc.cuts.parts();
         let from = parts.partition_point(|p| p.end < first);
-        let small = FontId::proportional(11.5);
         for (i, part) in parts.iter().enumerate().skip(from).take_while(|(_, p)| p.start <= last) {
             let x0 = screen_x(video, &view, part.start as f64);
             let x1 = screen_x(video, &view, part.end as f64).max(x0 + 1.5);
@@ -531,21 +559,33 @@ impl CutApp {
             let shown = area.intersect(lanes);
             let selected = self.selected_part == Some(i);
             if part.on {
-                painter.rect_filled(shown, 0.0, palette.removed_fill);
-                hatch(&painter, shown, palette.removed.gamma_multiply(if cells { 0.28 } else { 0.45 }), 10.0);
+                if !keeps {
+                    painter.rect_filled(shown, 0.0, palette.removed_fill);
+                    hatch(&painter, shown, stripes, 10.0);
+                }
+                let edge = if keeps { palette.kept } else { palette.removed };
                 for x in [x0, x1] {
-                    painter.vline(x, lanes.y_range(), Stroke::new(if selected { 3.0 } else { 1.5 }, palette.removed));
+                    painter.vline(x, lanes.y_range(), Stroke::new(if selected { 3.0 } else { 1.5 }, edge));
                     let y = video.center().y;
-                    painter.rect_filled(Rect::from_center_size(pos2(x, y), vec2(5.0, 16.0)), 2.0, palette.removed);
+                    painter.rect_filled(Rect::from_center_size(pos2(x, y), vec2(5.0, 16.0)), 2.0, edge);
                 }
             } else {
                 dashed(&painter, shown.shrink(1.0), Stroke::new(if selected { 2.0 } else { 1.0 }, palette.weak));
             }
-            let mut name = if part.on { tr("Removed") } else { tr("Kept") }.to_owned();
+            let (label, color) = match (part.on, keeps) {
+                (true, false) => (tr("Removed"), palette.removed),
+                (true, true) => (tr("Kept"), palette.kept),
+                (false, false) => (tr("Kept"), palette.weak),
+                // The removed range below has its label.
+                (false, true) => continue,
+            };
+            let mut name = match doc.cuts.number(i) {
+                Some(n) => format!("{n}. {label}"),
+                None => label.to_owned(),
+            };
             if part.origin == Origin::Detected {
                 name = format!("{} {name}", if icons::icons_shown() { super::toolbar::glyph::SCAN_SEARCH } else { "*" });
             }
-            let color = if part.on { palette.removed } else { palette.weak };
             pill(&painter, shown, video.top() + 11.0, &name, small.clone(), color, palette.lane);
         }
 

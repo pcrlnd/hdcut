@@ -4,6 +4,7 @@ use super::changelog::ChangelogState;
 use super::toolbar::glyph;
 use super::{CutApp, PROJECT_EXTENSION, VIDEO_EXTENSIONS};
 use crate::config::{FontChoice, IconStyle, RemovedParts, Theme, VideoDecoding, VideoPlayer};
+use crate::edit::SelectionMode;
 use crate::i18n::{self, Lang, tr, trf};
 use crate::icons::{self, icon};
 use eframe::egui::{self, Color32, Pos2, RichText, Vec2, WidgetText, text::LayoutJob};
@@ -164,12 +165,22 @@ impl CutApp {
         if Self::entry(ui, open && self.selection.is_some(), icons::SCISSORS, icons::ROSE, tr("Remove part    Delete")) {
             self.remove_marked();
         }
-        if Self::entry(ui, open && self.can_restore(), icons::ERASER, icons::TEAL, tr("Restore    R")) {
+        let (restore_icon, restore_text) = if self.keeps() { (glyph::CHECK, tr("Keep part    R")) } else { (icons::ERASER, tr("Restore    R")) };
+        if Self::entry(ui, open && self.can_restore(), restore_icon, icons::TEAL, restore_text) {
             self.restore();
         }
         let parts = self.doc.as_ref().is_some_and(|d| !d.cuts.is_empty());
         if Self::entry(ui, open && parts, icons::TRASH, icons::RED, tr("Clear all parts")) {
             self.clear_parts();
+        }
+        ui.separator();
+        let mut mode = self.selection_mode();
+        ui.add_enabled_ui(self.opening.is_none(), |ui| {
+            ui.radio_value(&mut mode, SelectionMode::Remove, tr("Mark what to remove"));
+            ui.radio_value(&mut mode, SelectionMode::Keep, tr("Mark what to keep"));
+        });
+        if mode != self.selection_mode() {
+            self.set_selection_mode(mode);
         }
         ui.separator();
         let detect = open && self.detecting.is_none();
@@ -188,6 +199,14 @@ impl CutApp {
         if Self::entry(ui, open, play, icons::GREEN, tr("Play / Pause    Space")) {
             self.toggle_play();
         }
+        let around = open && self.has_cuts();
+        if Self::entry(ui, around, icons::SCISSORS, icons::GREEN, tr("Play around the cuts    C")) {
+            self.play_around_cuts(false);
+        }
+        if Self::entry(ui, around, icons::SCISSORS, icons::GREEN, tr("Play around the cuts from here    Shift+C")) {
+            self.play_around_cuts(true);
+        }
+        self.cut_seconds_menu(ui);
         ui.separator();
         if Self::entry(ui, open, icons::MINUS, icons::SKY, tr("Previous frame    Left")) {
             self.step(-1);

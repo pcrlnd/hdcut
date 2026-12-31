@@ -1,3 +1,10 @@
+# hdcut 0.2.0 - 2026.12.31.:
+- added a selection mode: the marked parts are either what to remove or what to keep (toolbar and Edit menu); switching turns the parts around, so the result stays the same, and projects remember it
+- added playing around the cuts: a few seconds before and after every cut edge are played, also of the removed side, one after the other (the toolbar button with a slider from 1 to 10 seconds next to it, the button below the picture, `C`, or `Shift+C` from the current position)
+- the "Removed: Skip" and "Play" buttons are now one that switches between the two
+- added choosing which segments to export, for example 1-3 for one episode and then 4-6 for the next (export window); the proposed file name gets the numbers, and parts to keep show theirs in the list and on the timeline
+- the logo printed by the installers is smaller
+
 # hdcut 0.1.0 - 2026.12.31.:
 - first release: cuts parts out of mp4, mkv and ts recordings frame by frame
 - opens recordings with H.264, HEVC or MPEG-2 video from the File menu, by drag and drop or from the command line; the file is indexed once, so every seek is to the exact frame

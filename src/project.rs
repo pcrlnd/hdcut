@@ -1,19 +1,22 @@
-//! `.hdcut` project files: the video, the removed parts, the position and the detector
+//! `.hdcut` project files: the video, the parts, the position and the detector
 //! (docs/project_file.md).
 
-use crate::edit::{CutList, Origin};
+use crate::edit::{CutList, Origin, SelectionMode};
 use crate::i18n::{tr, trf};
 use crate::index::Index;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// The version this program writes; newer files are refused.
-pub const VERSION: u32 = 1;
+/// The newest version this program writes; newer files are refused.
+pub const VERSION: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub version: u32,
     pub video: Video,
+    /// Whether the parts are removed or kept.
+    #[serde(default)]
+    pub selection: SelectionMode,
     #[serde(default)]
     pub parts: Vec<SavedPart>,
     /// The current frame.
@@ -77,8 +80,10 @@ impl Project {
             (t * 1000.0).round() / 1000.0
         };
         Project {
-            version: VERSION,
+            // hdcut 0.1.0 would remove the parts to keep: version 2 makes it refuse such a file.
+            version: if cuts.mode() == SelectionMode::Keep { VERSION } else { 1 },
             video: Video { relative, absolute: video.to_string_lossy().into_owned(), size, frames: index.len() },
+            selection: cuts.mode(),
             parts: cuts
                 .parts()
                 .iter()
@@ -141,7 +146,7 @@ impl Project {
                 serde_json::json!({ "start": start, "end": end, "on": p.on, "origin": p.origin })
             })
             .collect();
-        let mut cuts: CutList = serde_json::from_value(serde_json::json!({ "parts": parts })).unwrap_or_default();
+        let mut cuts: CutList = serde_json::from_value(serde_json::json!({ "mode": self.selection, "parts": parts })).unwrap_or_default();
         cuts.validate(index.len());
         (cuts, same && self.video.size == size)
     }
@@ -174,6 +179,7 @@ mod tests {
         let file = dir.join("sub/a.hdcut");
         let project = Project::new(&file, &video, 1, &index, &cuts, 42, "ozonetv");
         assert_eq!(project.video.relative, "../a.ts");
+        assert_eq!((project.version, project.selection), (1, SelectionMode::Remove));
         assert_eq!(project.parts[1].end_time, 2.4);
         project.save(&file).unwrap();
         let read = Project::load(&file).unwrap();
@@ -185,13 +191,27 @@ mod tests {
     }
 
     #[test]
+    fn a_list_of_parts_to_keep_round_trips() {
+        let index = index(100);
+        let mut cuts = CutList::new(SelectionMode::Keep);
+        cuts.add(10, 20, Origin::Manual);
+        let project = Project::new(Path::new("/p/a.hdcut"), Path::new("/p/a.ts"), 1, &index, &cuts, 0, "");
+        assert_eq!((project.version, project.selection), (2, SelectionMode::Keep));
+        let text = serde_json::to_string(&project).unwrap();
+        assert!(text.contains("\"selection\":\"keep\""), "{text}");
+        let read = Project::parse(&text).unwrap();
+        assert_eq!(read, project);
+        assert_eq!(read.cuts(1, &index), (cuts, true));
+    }
+
+    #[test]
     fn another_video_maps_by_time() {
         let mut cuts = CutList::default();
         cuts.add(10, 50, Origin::Manual);
         let project = Project::new(Path::new("/p/a.hdcut"), Path::new("/p/a.ts"), 1, &index(100), &cuts, 0, "");
         let (cuts, same) = project.cuts(1, &index(30));
         assert!(!same);
-        assert_eq!(cuts.removed(), [10..30]);
+        assert_eq!(cuts.removed(30), [10..30]);
     }
 
     #[test]

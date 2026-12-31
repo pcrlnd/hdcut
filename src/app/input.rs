@@ -55,6 +55,12 @@ impl CutApp {
         if pressed(none, Key::Space) {
             self.toggle_play();
         }
+        if pressed(shift, Key::C) {
+            self.play_around_cuts(true);
+        }
+        if pressed(none, Key::C) {
+            self.play_around_cuts(false);
+        }
         for (key, sign) in [(Key::ArrowLeft, -1i64), (Key::ArrowRight, 1)] {
             if pressed(ctrl, key) {
                 self.step_seconds(10.0 * sign as f64);

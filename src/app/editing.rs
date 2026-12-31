@@ -1,8 +1,8 @@
-//! Changing the removed parts: the marks, the operations on parts and undo/redo. Every change of
+//! Changing the parts: the marks, the operations on parts and undo/redo. Every change of
 //! the cut list goes through here, so that it is in the history and the plan follows it.
 
 use super::{CutApp, Document};
-use crate::edit::{CutList, Origin};
+use crate::edit::{CutList, Origin, SelectionMode};
 use crate::history::Kind;
 use crate::i18n::{tr, trf};
 use std::ops::Range;
@@ -49,7 +49,8 @@ impl Document {
     }
 
     pub fn dirty(&self) -> bool {
-        self.cuts != self.saved
+        // Two empty lists differ only in the mode: nothing to save.
+        self.cuts != self.saved && !(self.cuts.is_empty() && self.saved.is_empty())
     }
 }
 
@@ -133,10 +134,42 @@ impl CutApp {
         self.marks_changed();
     }
 
-    /// Marks `range` as removed and selects the part it became.
+    /// Whether the parts are what gets removed or what is kept: of the open video, else of the
+    /// next one.
+    pub(super) fn selection_mode(&self) -> SelectionMode {
+        self.doc.as_ref().map_or(self.cfg.selection_mode, |d| d.cuts.mode())
+    }
+
+    pub(super) fn keeps(&self) -> bool {
+        self.selection_mode() == SelectionMode::Keep
+    }
+
+    pub(super) fn set_selection_mode(&mut self, mode: SelectionMode) {
+        self.cfg.selection_mode = mode;
+        let Some(total) = self.doc.as_ref().map(|d| d.index.len()) else { return };
+        if self.edit(Kind::Mode, |c| c.set_mode(mode, total)) {
+            self.selected_part = None;
+        }
+    }
+
+    /// Marks `range` as removed. In Remove mode the part it became is selected.
     fn remove_range(&mut self, range: Range<u32>) {
+        if self.keeps() {
+            let Some(total) = self.doc.as_ref().map(|d| d.index.len()) else { return };
+            self.edit(Kind::Remove, |c| c.drop_range(range.start, range.end, total));
+            self.selected_part = None;
+        } else {
+            let mut at = None;
+            self.edit(Kind::Remove, |c| at = c.add(range.start, range.end, Origin::Manual));
+            self.selected_part = at;
+        }
+        self.clear_marks();
+    }
+
+    /// Marks `range` as a part to keep (Keep mode) and selects the part it became.
+    fn add_kept(&mut self, range: Range<u32>) {
         let mut at = None;
-        self.edit(Kind::Remove, |c| at = c.add(range.start, range.end, Origin::Manual));
+        self.edit(Kind::Keep, |c| at = c.add(range.start, range.end, Origin::Manual));
         self.selected_part = at;
         self.clear_marks();
     }
@@ -147,15 +180,23 @@ impl CutApp {
         self.selected_part.filter(|&i| i < len)
     }
 
-    /// Remove part: cuts the marked range, else switches a switched off part back on.
+    /// The switched-off part that is meant without marks: the selected one, else the one at the
+    /// position.
+    fn off_part(&self) -> Option<usize> {
+        let doc = self.doc.as_ref()?;
+        self.active_part().or_else(|| doc.cuts.part_at(self.pos)).filter(|&i| !doc.cuts.parts()[i].on)
+    }
+
+    /// Remove part: cuts the marked range, else (Remove mode) switches a switched off part back on.
     pub(super) fn remove_marked(&mut self) {
         if let Some(range) = self.selection.clone() {
             self.remove_range(range);
             return;
         }
-        let Some(doc) = &self.doc else { return };
-        let off = self.active_part().or_else(|| doc.cuts.part_at(self.pos)).filter(|&i| !doc.cuts.parts()[i].on);
-        match off {
+        if self.doc.is_none() {
+            return;
+        }
+        match self.off_part().filter(|_| !self.keeps()) {
             Some(i) => {
                 self.edit(Kind::Remove, |c| c.toggle(i));
             }
@@ -176,15 +217,27 @@ impl CutApp {
 
     pub(super) fn can_restore(&self) -> bool {
         let Some(doc) = &self.doc else { return false };
+        if self.keeps() {
+            return self.selection.is_some() || self.off_part().is_some();
+        }
         match &self.selection {
             Some(r) => doc.cuts.parts().iter().any(|p| p.start < r.end && p.end > r.start),
             None => self.active_part().is_some() || doc.cuts.part_at(self.pos).is_some(),
         }
     }
 
-    /// Takes the marked range out of all parts, else the selected part or the one at the position.
+    /// Remove mode: takes the marked range out of all parts, else the selected part or the one at
+    /// the position. Keep mode: keeps the marked range, else switches a switched off part back on.
     pub(super) fn restore(&mut self) {
-        if let Some(r) = self.selection.clone() {
+        if self.keeps() {
+            if let Some(r) = self.selection.clone() {
+                self.add_kept(r);
+            } else if let Some(i) = self.off_part() {
+                self.toggle_part(i);
+            } else {
+                self.info(tr("Mark a start and an end first (I and O)"));
+            }
+        } else if let Some(r) = self.selection.clone() {
             self.edit(Kind::Restore, |c| c.keep_range(r.start, r.end));
             self.selected_part = None;
             self.clear_marks();
@@ -194,13 +247,19 @@ impl CutApp {
     }
 
     pub(super) fn delete_part(&mut self, i: usize) {
-        self.edit(Kind::Restore, |c| c.remove(i));
+        let kind = if self.keeps() { Kind::Remove } else { Kind::Restore };
+        self.edit(kind, |c| c.remove(i));
         self.selected_part = None;
     }
 
     pub(super) fn toggle_part(&mut self, i: usize) {
         let on = self.doc.as_ref().is_some_and(|d| d.cuts.parts().get(i).is_some_and(|p| p.on));
-        self.edit(if on { Kind::Restore } else { Kind::Remove }, |c| c.toggle(i));
+        let kind = match (on, self.keeps()) {
+            (true, false) => Kind::Restore,
+            (false, true) => Kind::Keep,
+            (true, true) | (false, false) => Kind::Remove,
+        };
+        self.edit(kind, |c| c.toggle(i));
     }
 
     /// Moves the start or the (exclusive) end of part `i` to `frame`; returns where it is then.

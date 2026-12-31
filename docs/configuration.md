@@ -19,6 +19,8 @@ Settings are stored in `config.toml` next to the binary; on macOS, when hdcut ru
 | `video_decoding` | Decoding of the built-in video window: `"gpu"` (the graphics card first, the processor when that fails) or `"cpu"` (the processor only) | `"gpu"` |
 | `video_player` | The program that shows the video: `"builtin"` (the picture in the main window) or `"mpv"` (hdcut starts it itself, in its own window) | `"builtin"` |
 | `removed_parts` | What playback does at the parts marked for removal: `"skip"` (jumps over them) or `"play"` (plays them with a "removed" label) | `"skip"` |
+| `selection_mode` | What the marked parts are in the next opened video: `"remove"` (removed, the rest is kept) or `"keep"` (kept, the rest is removed) | `"remove"` |
+| `cut_preview_seconds` | Seconds played before and after every cut edge when playing around the cuts, 1 to 10 | `3` |
 | `detector` | Commercial detection chosen last: `"general"` or `"ozonetv"` | `"general"` |
 | `export_container` | Container of the export: `"source"` (that of the opened file), `"mkv"`, `"mp4"` or `"ts"` | `"source"` |
 | `export_quality` | Quality of the re-encoded frames, 0 to 40; lower is better | `16.0` |

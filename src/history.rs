@@ -1,4 +1,4 @@
-//! Undo history of the removed parts: snapshots taken before each change, with consecutive changes of
+//! Undo history of the parts: snapshots taken before each change, with consecutive changes of
 //! the same kind merged into one step while they are part of one gesture.
 
 #![allow(dead_code)] // used by later modules
@@ -14,16 +14,20 @@ pub const MERGE: Duration = Duration::from_secs(1);
 /// What a step did (also the text of "Undo ..." / "Redo ...").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// Marked a part as removed.
+    /// Marked a range as removed.
     Remove,
-    /// Took a removed part back.
+    /// Took a removed range back.
     Restore,
-    /// Moved an edge of removed part `n` (0-based): keys, drag.
+    /// Marked a part as one to keep.
+    Keep,
+    /// Moved an edge of part `n` (0-based): keys, drag.
     Adjust(usize),
-    /// Took every removed part back.
+    /// Took every part out of the list.
     Clear,
     /// Added the parts a commercial detector found.
     Detect,
+    /// Changed what the parts are: what to remove or what to keep.
+    Mode,
 }
 
 impl Kind {
@@ -31,9 +35,11 @@ impl Kind {
         match self {
             Kind::Remove => tr("remove part").to_owned(),
             Kind::Restore => tr("restore part").to_owned(),
-            Kind::Adjust(k) => trf!("adjust removed part {number}", number = k + 1),
-            Kind::Clear => tr("clear removed parts").to_owned(),
+            Kind::Keep => tr("keep part").to_owned(),
+            Kind::Adjust(k) => trf!("adjust part {number}", number = k + 1),
+            Kind::Clear => tr("clear all parts").to_owned(),
             Kind::Detect => tr("detect commercials").to_owned(),
+            Kind::Mode => tr("change selection mode").to_owned(),
         }
     }
 }
@@ -285,7 +291,7 @@ mod tests {
 
     #[test]
     fn labels() {
-        assert_eq!(Kind::Adjust(1).label(), "adjust removed part 2");
+        assert_eq!(Kind::Adjust(1).label(), "adjust part 2");
         assert_eq!(Kind::Remove.label(), "remove part");
     }
 }
