@@ -1,4 +1,4 @@
-# hdcut 0.1.0 - 2026.12.30.:
+# hdcut 0.1.0 - 2026.12.31.:
 - first release: cuts parts out of mp4, mkv and ts recordings frame by frame
 - opens recordings with H.264, HEVC or MPEG-2 video from the File menu, by drag and drop or from the command line; the file is indexed once, so every seek is to the exact frame
 - smart cutting: only the frames between a cut and the nearest I frame are re-encoded (libx264, libx265 or ffmpeg's MPEG-2 encoder), everything else is copied
