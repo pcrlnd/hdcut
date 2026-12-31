@@ -1,0 +1,240 @@
+name: Build
+
+on:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
+      - name: Test
+        run: cargo test --locked
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package
+        run: |
+          chmod +x target/release/hdcut
+          tar -C target/release -czf hdcut-linux-x86_64.tar.gz hdcut
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hdcut-linux-x86_64
+          path: hdcut-linux-x86_64.tar.gz
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hdcut-windows-x86_64
+          path: target/release/hdcut.exe
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build both architectures
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+      - name: Create universal binary
+        run: |
+          mkdir -p universal
+          lipo -create \
+            target/aarch64-apple-darwin/release/hdcut \
+            target/x86_64-apple-darwin/release/hdcut \
+            -output universal/hdcut
+          lipo -info universal/hdcut
+      - name: Create app bundle
+        run: |
+          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          APP=dist/hdcut.app
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp universal/hdcut "$APP/Contents/MacOS/hdcut"
+          chmod +x "$APP/Contents/MacOS/hdcut"
+          cat > "$APP/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>hdcut</string>
+            <key>CFBundleDisplayName</key><string>hdcut</string>
+            <key>CFBundleIdentifier</key><string>io.github.pcrlnd.hdcut</string>
+            <key>CFBundleVersion</key><string>${VERSION}</string>
+            <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+            <key>CFBundleExecutable</key><string>hdcut</string>
+            <key>CFBundleIconFile</key><string>AppIcon</string>
+            <key>CFBundleIconName</key><string>AppIcon</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>NSHighResolutionCapable</key><true/>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>CFBundleDocumentTypes</key>
+            <array>
+              <dict>
+                <key>CFBundleTypeName</key><string>hdcut project</string>
+                <key>CFBundleTypeRole</key><string>Editor</string>
+                <key>LSHandlerRank</key><string>Owner</string>
+                <key>CFBundleTypeIconFile</key><string>AppIcon</string>
+                <key>LSItemContentTypes</key>
+                <array>
+                  <string>io.github.pcrlnd.hdcut.project</string>
+                </array>
+              </dict>
+              <dict>
+                <key>CFBundleTypeName</key><string>Video</string>
+                <key>CFBundleTypeRole</key><string>Editor</string>
+                <key>LSHandlerRank</key><string>Alternate</string>
+                <key>LSItemContentTypes</key>
+                <array>
+                  <string>public.mpeg-4</string>
+                  <string>org.matroska.mkv</string>
+                  <string>public.mpeg-2-transport-stream</string>
+                </array>
+              </dict>
+            </array>
+            <key>UTImportedTypeDeclarations</key>
+            <array>
+              <dict>
+                <key>UTTypeIdentifier</key><string>org.matroska.mkv</string>
+                <key>UTTypeDescription</key><string>Matroska video</string>
+                <key>UTTypeConformsTo</key>
+                <array>
+                  <string>public.movie</string>
+                </array>
+                <key>UTTypeTagSpecification</key>
+                <dict>
+                  <key>public.filename-extension</key>
+                  <array>
+                    <string>mkv</string>
+                  </array>
+                </dict>
+              </dict>
+            </array>
+            <key>UTExportedTypeDeclarations</key>
+            <array>
+              <dict>
+                <key>UTTypeIdentifier</key><string>io.github.pcrlnd.hdcut.project</string>
+                <key>UTTypeDescription</key><string>hdcut project</string>
+                <key>UTTypeConformsTo</key>
+                <array>
+                  <string>public.plain-text</string>
+                </array>
+                <key>UTTypeTagSpecification</key>
+                <dict>
+                  <key>public.filename-extension</key>
+                  <array>
+                    <string>hdcut</string>
+                  </array>
+                </dict>
+              </dict>
+            </array>
+          </dict>
+          </plist>
+          EOF
+          plutil -lint "$APP/Contents/Info.plist"
+          # assets/macos/ holds AppIcon.icns (older macOS) and, after the Build macOS icon workflow has run, Assets.car (macOS 26), both compiled from assets/AppIcon.icon by Xcode 26's actool; run that workflow after changing the artwork. Without Assets.car the app uses AppIcon.icns everywhere.
+          cp assets/macos/AppIcon.icns "$APP/Contents/Resources/"
+          test -s "$APP/Contents/Resources/AppIcon.icns" || { echo "::error::AppIcon.icns missing from the app"; exit 1; }
+          if [ -s assets/macos/Assets.car ]; then
+            cp assets/macos/Assets.car "$APP/Contents/Resources/"
+          else
+            echo "::warning::assets/macos/Assets.car is missing (run the Build macOS icon workflow), the app only has AppIcon.icns"
+          fi
+          [ "$(plutil -extract CFBundleIconName raw -o - "$APP/Contents/Info.plist")" = AppIcon ] || { echo "::error::CFBundleIconName is not AppIcon"; exit 1; }
+      - name: Sign the app (ad-hoc)
+        run: |
+          codesign --force --deep --sign - --timestamp=none dist/hdcut.app
+          codesign --verify --deep --strict --verbose=2 dist/hdcut.app
+          codesign -dv dist/hdcut.app 2>&1
+          test -d dist/hdcut.app/Contents/_CodeSignature || { echo "::error::the app has no _CodeSignature"; exit 1; }
+      - name: Package
+        run: |
+          ditto -c -k --keepParent dist/hdcut.app hdcut-macos-universal.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hdcut-macos-universal
+          path: hdcut-macos-universal.zip
+
+  release:
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Version and release notes
+        id: notes
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          # The changelog section of this version: from its "# hdcut X" heading to the next heading.
+          awk -v v="$version" '
+            /^# / { if (found) exit; if (index($0, "# hdcut " v " ") == 1 || $0 == "# hdcut " v ":") { found = 1; next } }
+            found { print }
+          ' changelog.md > notes.md
+          if [ ! -s notes.md ]; then
+            echo "::error::changelog.md has no section for $version (# hdcut $version ...)"
+            exit 1
+          fi
+          cat notes.md
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.notes.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: hdcut ${{ steps.notes.outputs.version }}
+          body_path: notes.md
+          fail_on_unmatched_files: true
+          files: |
+            artifacts/hdcut.exe
+            artifacts/hdcut-linux-x86_64.tar.gz
+            artifacts/hdcut-macos-universal.zip
+
+      # Posting is best effort: a failure is logged as a warning, the run stays green.
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        continue-on-error: true
+        with:
+          python-version: '3.x'
+
+      - name: Posting release to Telegram
+        env:
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CH1: ${{ secrets.TG_CH1 }}
+          TG_CH2: ${{ secrets.TG_CH2 }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.notes.outputs.version }}
+        run: |
+          if [ -z "$TG_TOKEN" ]; then
+            echo "TG_TOKEN is not set, skipping the Telegram post"
+            exit 0
+          fi
+          # The build time is left out of the message when the start time is unknown.
+          started=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" -q .run_started_at || true)
+          for chat in "$TG_CH1" "$TG_CH2"; do
+            [ -n "$chat" ] || continue
+            python3 .github/scripts/telegram.py --token "$TG_TOKEN" --chat "$chat" \
+              --version "$VERSION" --repo "$GITHUB_REPOSITORY" --started-at "$started" \
+              || echo "::warning::Posting the release to Telegram failed"
+          done

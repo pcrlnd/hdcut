@@ -1,0 +1,521 @@
+#!/bin/sh
+# hdcut installer for Linux (x86-64) and macOS.
+#
+#   curl -fsSL https://pcro.land/hdcut | sh
+#
+# Downloads the latest hdcut release from GitHub (and verifies its SHA-256
+# when GitHub lists one) and installs it. ffmpeg and ffprobe are not
+# installed: download them later in the app (Tools > Tools setup) or with
+# "hdcut --get-tools". Run it again to update an existing install. Nothing is
+# installed with sudo.
+# While it works it shows "Installing hdcut X..." with cycling dots (only on a
+# terminal; redirected output gets the line once).
+#
+# The program's folder is added to PATH in the shell's startup file (~/.bashrc,
+# ~/.zshrc, fish conf.d/hdcut.fish or ~/.profile), unless it is already named
+# in a startup file the shell reads (being on the session's PATH is not enough).
+#
+# Install locations:
+#   Linux: $HOME/.local/share/hdcut/hdcut (config.toml next to it, downloaded
+#          tools in its tools subfolder, so they do not shadow the system's
+#          ffmpeg), that folder added to PATH in the shell's startup
+#          file, and the menu entry $HOME/.local/share/applications/hdcut.desktop
+#          with its icon; .hdcut project files are associated with it, and
+#          mp4, mkv and ts files offer it in "Open with"
+#          (MIME type in $HOME/.local/share/mime/packages/hdcut.xml)
+#   macOS: /Applications/hdcut.app, or $HOME/Applications/hdcut.app when
+#          /Applications is not writable, with its Contents/MacOS folder added
+#          to PATH in the shell's startup file; the tools go to
+#          $HOME/Library/Application Support/hdcut/tools and config.toml is
+#          $HOME/Library/Application Support/hdcut/config.toml (one found
+#          inside the old app is moved there before the app is replaced)
+#
+# config.toml and the tools already there are never removed.
+
+set -eu
+
+REPO="pcrlnd/hdcut"
+API="https://api.github.com/repos/$REPO/releases/latest"
+BASE="https://github.com/$REPO/releases/latest/download"
+ICON_URL="https://raw.githubusercontent.com/$REPO/main/assets/icon-256.png"
+
+# Colors: none when NO_COLOR is set or the stream is not a terminal.
+# bold cyan = hdcut/commands, bold yellow = file names and paths,
+# grey = details, white on red = ERROR.
+ESC=$(printf '\033')
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    C_0="$ESC[0m"; C_BC="$ESC[1;36m"; C_BY="$ESC[1;33m"; C_D="$ESC[38;5;240m"
+else
+    C_0=''; C_BC=''; C_BY=''; C_D=''
+fi
+if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then
+    E_0="$ESC[0m"; E_BY="$ESC[1;33m"; E_Y="$ESC[33m"; E_ERR="$ESC[38;5;231;41m"
+else
+    E_0=''; E_BY=''; E_Y=''; E_ERR=''
+fi
+
+# hdcut logo rendered to ANSI, base64; generated, regenerate if the logo changes.
+# Printed only with colour: stdout is a terminal and NO_COLOR is unset.
+LOGO_B64='CiAbWzM4OzU7MTk2beKWiOKWiCAgG1swbSAgICAgICAgG1szODs1OzIxNG3ilojilogbWzBtICAgICAgICAgICAgICAgICAbWzM4OzU7ODJtIOKWiOKWiBtbMG0gIBtbMG0KIBtbMzg7NTsxOTZt4paI4paI4paE4paEG1swbRtbMzg7NTsxOTZt4paEIBtbMG0gIBtbMzg7NTsyMDJtIOKWhOKWhOKWhBtbMG0bWzM4OzU7MjE0beKWiOKWiBtbMG0gIBtbMzg7NTsyMjBt4paE4paE4paEG1swbRtbMzg7NTsyMjZt4paE4paEG1swbSAgG1szODs1OzE5MG3iloTiloQgIBtbMG0bWzM4OzU7MTE4beKWhOKWhBtbMG0gIBtbMzg7NTs4Mm3iloTilojilogbWzBtG1szODs1OzQ2beKWhOKWhBtbMG0bWzBtCiAbWzM4OzU7MTk2beKWiOKWiCAgG1swbRtbMzg7NTsxOTZt4paI4paIG1swbSAgG1szODs1OzIwMm3ilojiloggIBtbMG0bWzM4OzU7MjE0beKWiOKWiBtbMG0gIBtbMzg7NTsyMjBt4paI4paIIBtbMG0gICAgG1szODs1OzE5MG3ilojiloggIBtbMG0bWzM4OzU7MTE4beKWiOKWiBtbMG0gIBtbMzg7NTs4Mm0g4paI4paIG1swbSAgG1swbQogG1szODs1OzE5Nm3ilojiloggIBtbMG0bWzM4OzU7MTk2beKWiOKWiBtbMG0gIBtbMzg7NTsyMDJt4paA4paI4paE4paEG1swbRtbMzg7NTsyMTRt4paI4paIG1swbSAgG1szODs1OzIyMG3iloDilojiloQbWzBtG1szODs1OzIyNm3iloTiloQbWzBtICAbWzM4OzU7MTkwbeKWgOKWiOKWhOKWhBtbMG0bWzM4OzU7MTE4beKWiOKWiBtbMG0gIBtbMzg7NTs4Mm0g4paA4paIG1swbRtbMzg7NTs0Nm3iloTiloQbWzBtG1swbQoKIBtbMzg7NTszM23ilojiloDilojiloDilojiloDilojiloDilogbWzBtICAbWzM4OzU7MjU1beKUghtbMG0gICAgICAgICAgICAgG1szODs1OzI1NW3ilIIbWzBtICAbWzM4OzU7NDZt4paI4paA4paI4paA4paI4paA4paI4paA4paIG1swbQogG1szODs1OzMzbeKWiOKWhOKWiOKWhOKWiOKWhOKWiOKWhOKWiBtbMG0gIBtbMzg7NTsyNTVt4pSCG1swbSAgG1szODs1OzE5Nm3ilojiloDilojiloDilojiloDilojiloDilogbWzBtICAbWzM4OzU7MjU1beKUghtbMG0gIBtbMzg7NTs0Nm3ilojiloTilojiloTilojiloTilojiloTilogbWzBtCiAgICAgICAgICAgIBtbMzg7NTsyNTVt4pSCG1swbSAgG1szODs1OzE5Nm3ilojiloTilojiloTilojiloTilojiloTilogbWzBtICAbWzM4OzU7MjU1beKUghtbMG0gIBtbMG0bWzBtCg=='
+
+say()  { printf '%s\n' "$*"; }
+warn() { printf '%sWarning:%s %s\n' "$E_Y" "$E_0" "$*" >&2; }
+die()  {
+    # end an open "Installing ..." dots line first, so ERROR: starts on its own line
+    if [ "$SPIN_OPEN" = 1 ]; then printf '\n'; SPIN_OPEN=0; fi
+    printf '%sERROR:%s %s\n' "$E_ERR" "$E_0" "$*" >&2
+    exit 1
+}
+
+# Warnings during the run are collected (newline-separated) and printed by
+# flush_warnings after spin_end.
+WARNINGS=''
+add_warn() {
+    if [ -z "$WARNINGS" ]; then WARNINGS="$*"; else WARNINGS="$WARNINGS
+$*"; fi
+}
+flush_warnings() {
+    [ -n "$WARNINGS" ] || return 0
+    printf '%s\n' "$WARNINGS" | while IFS= read -r w; do warn "$w"; done
+    WARNINGS=''
+}
+
+# "Installing hdcut X..." line with cycling dots; animated only when stdout is a
+# terminal (rewritten with a carriage return), otherwise printed once.
+SPIN_OPEN=0
+SPIN_N=3
+BG_PID=''
+TAG=''
+
+spin_draw() {
+    case "$1" in
+        1) d='.  ' ;;
+        2) d='.. ' ;;
+        *) d='...' ;;
+    esac
+    if [ -n "$TAG" ]; then
+        printf '\rInstalling %shdcut %s%s%s' "$C_BC" "$TAG" "$C_0" "$d"
+    else
+        printf '\rInstalling %shdcut%s%s' "$C_BC" "$C_0" "$d"
+    fi
+}
+
+spin_start() {
+    if [ -t 1 ]; then
+        SPIN_OPEN=1
+        SPIN_N=1
+        spin_draw 1
+    elif [ -n "$TAG" ]; then
+        printf 'Installing %shdcut %s%s...\n' "$C_BC" "$TAG" "$C_0"
+    else
+        printf 'Installing %shdcut%s...\n' "$C_BC" "$C_0"
+    fi
+}
+
+spin_tick() {
+    [ "$SPIN_OPEN" = 1 ] || return 0
+    SPIN_N=$(( SPIN_N % 3 + 1 ))
+    spin_draw "$SPIN_N"
+}
+
+spin_end() {
+    [ "$SPIN_OPEN" = 1 ] || return 0
+    spin_draw 3
+    printf '\n'
+    SPIN_OPEN=0
+}
+
+# print_logo: decode with whatever base64 this system has; print nothing if none works
+print_logo() {
+    [ -n "$C_0" ] || return 0
+    logo=$(printf '%s' "$LOGO_B64" | base64 -d 2>/dev/null) ||
+    logo=$(printf '%s' "$LOGO_B64" | base64 -D 2>/dev/null) ||
+    logo=$(printf '%s' "$LOGO_B64" | base64 --decode 2>/dev/null) ||
+    logo=$(printf '%s' "$LOGO_B64" | openssl base64 -d -A 2>/dev/null) ||
+    logo=''
+    [ -z "$logo" ] || { printf '%s\n' "$logo"; printf '\n'; }
+}
+
+print_logo
+
+# ---- platform --------------------------------------------------------------
+
+[ -n "${HOME:-}" ] || die "HOME is not set"
+
+OS=$(uname -s)
+ARCH=$(uname -m)
+case "$OS" in
+    Linux)
+        case "$ARCH" in
+            x86_64|amd64) ;;
+            *) die "unsupported architecture '$ARCH': the Linux build is x86-64 only" ;;
+        esac
+        PLATFORM=linux
+        ASSET=hdcut-linux-x86_64.tar.gz
+        ;;
+    Darwin)
+        PLATFORM=macos
+        ASSET=hdcut-macos-universal.zip
+        ;;
+    *) die "unsupported system '$OS' (this script supports Linux and macOS; on Windows: irm https://pcro.land/hdcut.ps1 | iex)" ;;
+esac
+
+# ---- tools -----------------------------------------------------------------
+
+if command -v curl >/dev/null 2>&1; then
+    FETCHER=curl
+elif command -v wget >/dev/null 2>&1; then
+    FETCHER=wget
+else
+    die "neither curl nor wget found; install one of them and run again"
+fi
+
+if command -v sha256sum >/dev/null 2>&1; then
+    HASHER=sha256sum
+elif command -v shasum >/dev/null 2>&1; then
+    HASHER=shasum
+else
+    HASHER=''
+fi
+
+if [ "$PLATFORM" = macos ]; then
+    command -v ditto >/dev/null 2>&1 || die "ditto not found (needed to unpack the app)"
+else
+    command -v tar >/dev/null 2>&1 || die "tar not found (needed to unpack the download)"
+fi
+
+# fetch URL FILE
+fetch() {
+    if [ "$FETCHER" = curl ]; then
+        curl -fsSL -o "$2" "$1"
+    else
+        wget -q -O "$2" "$1"
+    fi
+}
+
+# fetch_spin URL FILE: like fetch, but with the dots moving while it runs
+fetch_spin() {
+    if [ "$SPIN_OPEN" = 0 ]; then
+        fetch "$1" "$2"
+        return
+    fi
+    fetch "$1" "$2" &
+    BG_PID=$!
+    while kill -0 "$BG_PID" 2>/dev/null; do
+        sleep 0.3 2>/dev/null || sleep 1
+        spin_tick
+    done
+    if wait "$BG_PID"; then rc=0; else rc=$?; fi
+    BG_PID=''
+    return "$rc"
+}
+
+sha256_of() {
+    if [ "$HASHER" = sha256sum ]; then
+        sha256sum "$1" | cut -d' ' -f1
+    else
+        shasum -a 256 "$1" | cut -d' ' -f1
+    fi
+}
+
+# ---- temp dir --------------------------------------------------------------
+
+TMP=$(mktemp -d 2>/dev/null || mktemp -d -t hdcut) || die "cannot create a temp folder"
+cleanup() {
+    [ -z "$BG_PID" ] || kill "$BG_PID" 2>/dev/null || true
+    # end an open dots line
+    if [ "$SPIN_OPEN" = 1 ]; then printf '\n'; SPIN_OPEN=0; fi
+    rm -rf "$TMP"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+# ---- download --------------------------------------------------------------
+
+WANT=''
+if fetch "$API" "$TMP/release.json" 2>/dev/null; then
+    # one field per line, so the parsing does not depend on the formatting
+    tr ',' '\n' <"$TMP/release.json" >"$TMP/release.txt"
+    TAG=$(sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' "$TMP/release.txt" | head -n 1)
+    # the SHA-256 GitHub computed for the asset
+    WANT=$(awk -v n="$ASSET" '
+        /"digest":/ { d = $0; sub(/.*"digest": *"sha256:/, "", d); sub(/".*/, "", d) }
+        /"browser_download_url":/ {
+            u = $0; sub(/.*"browser_download_url": *"/, "", u); sub(/".*/, "", u)
+            if (length(u) > length(n) && substr(u, length(u) - length(n)) == "/" n) { print d; exit }
+            d = ""
+        }' "$TMP/release.txt")
+fi
+spin_start
+fetch_spin "$BASE/$ASSET" "$TMP/$ASSET" || die "download failed: $BASE/$ASSET"
+spin_tick
+if [ -n "$WANT" ] && [ -n "$HASHER" ] && [ "${#WANT}" -eq 64 ]; then
+    GOT=$(sha256_of "$TMP/$ASSET")
+    if [ "$GOT" != "$WANT" ]; then
+        die "SHA-256 mismatch for $E_BY$ASSET$E_0 (expected $WANT, got $GOT); nothing was installed"
+    fi
+else
+    add_warn "no SHA-256 to verify the download with (relying on HTTPS only)"
+fi
+spin_tick
+
+# ---- install ---------------------------------------------------------------
+
+SUMMARY_LOC=''
+HDCUT=''
+PATH_DIR=''
+SHORTCUT_FILE=''
+
+# put_bin SRC DEST: copy and replace atomically (works while the old one runs)
+put_bin() {
+    cp "$1" "$2.new" || die "cannot write to $(dirname "$2")"
+    chmod +x "$2.new"
+    mv -f "$2.new" "$2"
+}
+
+if [ "$PLATFORM" = linux ]; then
+    mkdir -p "$TMP/x" && tar -xzf "$TMP/$ASSET" -C "$TMP/x" || die "could not unpack $ASSET"
+    spin_tick
+    [ -f "$TMP/x/hdcut" ] || die "$ASSET does not contain hdcut"
+    DATA_DIR="$HOME/.local/share/hdcut"
+    mkdir -p "$DATA_DIR" || die "cannot create $DATA_DIR"
+    put_bin "$TMP/x/hdcut" "$DATA_DIR/hdcut"
+    HDCUT="$DATA_DIR/hdcut"
+    PATH_DIR="$DATA_DIR"
+    SUMMARY_LOC="$HDCUT"
+    spin_tick
+
+    # application menu entry (icon only if it can be downloaded); the video types
+    # are listed for "Open with" only, hdcut is not made their default
+    APPS_DIR="$HOME/.local/share/applications"
+    ICON_LINE=''
+    ICON_DIR="$HOME/.local/share/icons/hicolor/256x256/apps"
+    if mkdir -p "$ICON_DIR" 2>/dev/null && fetch_spin "$ICON_URL" "$TMP/icon.png" 2>/dev/null \
+        && cp "$TMP/icon.png" "$ICON_DIR/hdcut.png" 2>/dev/null; then
+        ICON_LINE='Icon=hdcut'
+    fi
+    if mkdir -p "$APPS_DIR" 2>/dev/null; then
+        {
+            printf '[Desktop Entry]\n'
+            printf 'Type=Application\n'
+            printf 'Name=hdcut\n'
+            printf 'Comment=Cut recordings frame-accurately and remove commercials\n'
+            printf 'Exec="%s" %%f\n' "$HDCUT"
+            printf 'Terminal=false\n'
+            printf 'Categories=AudioVideo;Video;AudioVideoEditing;\n'
+            printf 'MimeType=application/x-hdcut-project;video/mp4;video/x-matroska;video/mp2t;\n'
+            printf 'StartupWMClass=hdcut\n'
+            [ -z "$ICON_LINE" ] || printf '%s\n' "$ICON_LINE"
+        } >"$APPS_DIR/hdcut.desktop" && SHORTCUT_FILE="$APPS_DIR/hdcut.desktop" || add_warn "could not write $APPS_DIR/hdcut.desktop"
+        command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
+    fi
+    spin_tick
+
+    # .hdcut project files: MIME type (shared-mime-info) and default application
+    MIME_ROOT="$HOME/.local/share/mime"
+    MIME_DIR="$MIME_ROOT/packages"
+    if mkdir -p "$MIME_DIR" 2>/dev/null; then
+        {
+            printf '<?xml version="1.0" encoding="UTF-8"?>\n'
+            printf '<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">\n'
+            printf '  <mime-type type="application/x-hdcut-project">\n'
+            printf '    <comment>hdcut project</comment>\n'
+            printf '    <sub-class-of type="text/plain"/>\n'
+            if [ -n "$ICON_LINE" ]; then
+                printf '    <icon name="hdcut"/>\n'
+                printf '    <generic-icon name="hdcut"/>\n'
+            fi
+            printf '    <glob pattern="*.hdcut"/>\n'
+            printf '  </mime-type>\n'
+            printf '</mime-info>\n'
+        } >"$MIME_DIR/hdcut.xml" || add_warn "could not write $MIME_DIR/hdcut.xml"
+        if command -v update-mime-database >/dev/null 2>&1; then
+            update-mime-database "$MIME_ROOT" >/dev/null 2>&1 || add_warn "update-mime-database failed; .hdcut files may not be recognized until it is run"
+        fi
+        if command -v xdg-mime >/dev/null 2>&1; then
+            xdg-mime default hdcut.desktop application/x-hdcut-project >/dev/null 2>&1 || add_warn "could not make hdcut the default for .hdcut files (xdg-mime failed)"
+        fi
+    else
+        add_warn "cannot create $MIME_DIR; .hdcut files are not associated with hdcut"
+    fi
+    spin_tick
+else
+    mkdir -p "$TMP/x" && ditto -x -k "$TMP/$ASSET" "$TMP/x" || die "could not unpack $ASSET"
+    spin_tick
+    [ -x "$TMP/x/hdcut.app/Contents/MacOS/hdcut" ] || die "$ASSET does not contain hdcut.app"
+    APPS=/Applications
+    if [ ! -w /Applications ] || { [ -e /Applications/hdcut.app ] && [ ! -w /Applications/hdcut.app ]; }; then
+        APPS="$HOME/Applications"
+        mkdir -p "$APPS" || die "cannot create $APPS"
+    fi
+    # earlier versions kept config.toml inside the app, which is replaced now
+    OLD_CONFIG="$APPS/hdcut.app/Contents/MacOS/config.toml"
+    SUPPORT="$HOME/Library/Application Support/hdcut"
+    if [ -f "$OLD_CONFIG" ] && [ ! -e "$SUPPORT/config.toml" ]; then
+        { mkdir -p "$SUPPORT" && cp "$OLD_CONFIG" "$SUPPORT/config.toml"; } || die "cannot copy config.toml to $SUPPORT"
+    fi
+    rm -rf "${APPS:?}/hdcut.app"
+    ditto "$TMP/x/hdcut.app" "$APPS/hdcut.app" || die "could not copy the app into $APPS"
+    xattr -dr com.apple.quarantine "$APPS/hdcut.app" 2>/dev/null || true
+    # register the app (and its .hdcut document type) with Launch Services
+    LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+    if [ -x "$LSREGISTER" ]; then
+        "$LSREGISTER" -f "$APPS/hdcut.app" >/dev/null 2>&1 || add_warn "could not register hdcut.app with Launch Services; .hdcut files may not open with it until you open the app once"
+    fi
+    HDCUT="$APPS/hdcut.app/Contents/MacOS/hdcut"
+    SUMMARY_LOC="$APPS/hdcut.app"
+    spin_tick
+
+    PATH_DIR="$APPS/hdcut.app/Contents/MacOS"
+    spin_tick
+fi
+
+# ---- PATH ------------------------------------------------------------------
+
+PATH_NOTE=''
+MARK_BEGIN='# >>> hdcut >>>'
+MARK_END='# <<< hdcut <<<'
+
+# quote a folder for a POSIX shell: 'a'\''b'
+sq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
+# succeeds if file $1 has a line (first non-blank character not '#') that names
+# the folder $PATH_DIR, written as is or with $HOME/, ${HOME}/ or ~/ for the home
+# folder. Fixed-string matching; the folder must not be just the start of a
+# longer name (/x/hdcut-old, /x/hdcut/bin) -- a trailing '/' alone is fine.
+path_in_file() {
+    [ -f "$1" ] || return 1
+    pf_rel=''
+    case "$PATH_DIR" in "$HOME"/*) pf_rel=${PATH_DIR#"$HOME"/} ;; esac
+    HDC_DIR="$PATH_DIR" HDC_REL="$pf_rel" awk '
+        function namech(c) { return c != "" && index("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.", c) > 0 }
+        function has(line, d,   n, p, off, rest, c, c2) {
+            n = length(d); off = 0; rest = line
+            while ((p = index(rest, d)) > 0) {
+                c = substr(line, off + p + n, 1)
+                c2 = substr(line, off + p + n + 1, 1)
+                if (!namech(c) && (c != "/" || (c2 != "/" && !namech(c2)))) return 1
+                off += p; rest = substr(line, off + 1)
+            }
+            return 0
+        }
+        BEGIN { d = ENVIRON["HDC_DIR"]; r = ENVIRON["HDC_REL"] }
+        { l = $0; sub(/^[ \t]+/, "", l) }
+        l == "" || substr(l, 1, 1) == "#" { next }
+        has(l, d) || (r != "" && (has(l, "$HOME/" r) || has(l, "${HOME}/" r) || has(l, "~/" r))) { found = 1; exit }
+        END { exit found ? 0 : 1 }' "$1" 2>/dev/null
+}
+
+# succeeds if any of the given files names the folder (see path_in_file)
+path_in_files() {
+    for pf_f in "$@"; do
+        if path_in_file "$pf_f"; then return 0; fi
+    done
+    return 1
+}
+
+# succeeds if $PATH_DIR is already set up for new shells: named in a startup
+# file the shell reads, or outside $HOME (system-wide setups, e.g.
+# /usr/local/bin, come from system files; the macOS app bundle in
+# /Applications is the exception, hdcut itself has to add that one)
+path_is_permanent() {
+    pp_sys=0
+    case "$PATH_DIR" in
+        /Applications/hdcut.app/*) pp_sys=1 ;;
+        "$HOME"/*) ;;
+        *) return 0 ;;
+    esac
+    case "$shname" in
+        zsh)
+            path_in_files "$rc" "$HOME/.zshenv" "$HOME/.zprofile" "$HOME/.zlogin" && return 0
+            pp_zd=${ZDOTDIR:-}
+            if [ -n "$pp_zd" ] && [ "$pp_zd" != "$HOME" ]; then
+                path_in_files "$pp_zd/.zshenv" "$pp_zd/.zprofile" "$pp_zd/.zlogin" "$pp_zd/.zshrc" && return 0
+            fi ;;
+        bash)
+            path_in_files "$rc" "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile" "$HOME"/.bashrc.d/* && return 0 ;;
+        fish)
+            path_in_files "$rc" "$HOME/.config/fish/config.fish" "$HOME"/.config/fish/conf.d/*.fish && return 0 ;;
+        *)
+            path_in_files "$rc" && return 0 ;;
+    esac
+    if [ "$pp_sys" = 1 ]; then
+        path_in_files /etc/paths /etc/paths.d/* && return 0
+    fi
+    return 1
+}
+
+add_to_path() {
+    shname=$(basename "${SHELL:-sh}")
+    rc_fish=0
+    case "$shname" in
+        zsh)  rc="$HOME/.zshrc" ;;
+        bash) if [ "$PLATFORM" = macos ]; then rc="$HOME/.bash_profile"; else rc="$HOME/.bashrc"; fi ;;
+        fish) rc="$HOME/.config/fish/conf.d/hdcut.fish"; rc_fish=1 ;;
+        *)    rc="$HOME/.profile" ;;
+    esac
+    on_path=0
+    case ":$PATH:" in
+        *":$PATH_DIR:"*)
+            on_path=1
+            # the running session has it, but that may be left over from a
+            # startup file entry that is gone: only trust a permanent setup
+            if path_is_permanent; then
+                PATH_NOTE="$C_BY$PATH_DIR$C_0 is already on ${C_BY}PATH$C_0."
+                return 0
+            fi ;;
+    esac
+    qdir=$(sq "$PATH_DIR")
+    if [ -f "$rc" ] && grep -qF "$MARK_BEGIN" "$rc"; then
+        # drop the old block (any folder) so exactly one block remains
+        awk -v b="$MARK_BEGIN" -v e="$MARK_END" '
+            $0 == b { skip = 1; pend = 0; next }
+            skip { if ($0 == e) skip = 0; next }
+            $0 == "" { if (pend) print ""; pend = 1; next }
+            { if (pend) print ""; pend = 0; print }
+            END { if (pend) print "" }' "$rc" >"$TMP/rc.new" || die "cannot update $rc"
+        cat "$TMP/rc.new" >"$rc"
+    fi
+    mkdir -p "$(dirname "$rc")"
+    {
+        printf '\n%s\n' "$MARK_BEGIN"
+        if [ "$rc_fish" = 1 ]; then
+            printf 'contains -- %s $PATH; or set -gx PATH %s $PATH\n' "$qdir" "$qdir"
+        else
+            printf 'case ":$PATH:" in *":"%s":"*) ;; *) export PATH=%s:"$PATH" ;; esac\n' "$qdir" "$qdir"
+        fi
+        printf '%s\n' "$MARK_END"
+    } >>"$rc"
+    PATH_NOTE="Added $C_BY$PATH_DIR$C_0 to ${C_BY}PATH$C_0 in $C_BY$rc$C_0."
+    if [ "$on_path" = 0 ]; then
+        PATH_NOTE="$PATH_NOTE Open a new terminal to use it."
+    fi
+}
+
+add_to_path
+spin_end
+
+# ---- warnings --------------------------------------------------------------
+
+flush_warnings
+
+# ---- summary ---------------------------------------------------------------
+
+printf '  %sInstalled: %s%s%s%s\n' "$C_D" "$C_0" "$C_BY" "$SUMMARY_LOC" "$C_0"
+if [ -n "$SHORTCUT_FILE" ]; then
+    printf '  %sShortcut:  %s%s%s%s\n' "$C_D" "$C_0" "$C_BY" "$SHORTCUT_FILE" "$C_0"
+fi
+printf '  %sPATH:      %s%s\n' "$C_D" "$C_0" "$PATH_NOTE"
+say ""
+say "Next steps:"
+if [ "$PLATFORM" = linux ]; then
+    if [ -n "$SHORTCUT_FILE" ]; then
+        WHERE="from the application menu, or from a terminal"
+    else
+        WHERE="from a terminal"
+    fi
+else
+    WHERE="from Applications, or from a terminal"
+fi
+say "  Start it $WHERE: ${C_BC}hdcut$C_0 [video or project]"

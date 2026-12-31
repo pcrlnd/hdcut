@@ -1,0 +1,47 @@
+[package]
+name = "hdcut"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Cut parts out of recordings frame by frame, re-encoding only around the cuts"
+repository = "https://github.com/pcrlnd/hdcut"
+license = "MIT"
+readme = "README.md"
+publish = false
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11", "accesskit", "links", "clipboard"] }
+rfd = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1.2"
+crossbeam-channel = "0.5"
+ureq = "3"
+image = { version = "0.25", default-features = false, features = ["png"] }
+fontique = { version = "0.13", default-features = false, features = ["system", "fontconfig-dlopen"] }
+cpal = "0.18.2"
+sha2 = "0.11"
+zip = { version = "9.5", default-features = false, features = ["deflate"] }
+tar = { version = "0.4", default-features = false }
+lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "xz", "optimization"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.5"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2

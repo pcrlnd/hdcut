@@ -1,0 +1,17 @@
+# hdcut 0.1.0 - 2026.12.30.:
+- first release: cuts parts out of mp4, mkv and ts recordings frame by frame
+- opens recordings with H.264, HEVC or MPEG-2 video from the File menu, by drag and drop or from the command line; the file is indexed once, so every seek is to the exact frame
+- smart cutting: only the frames between a cut and the nearest I frame are re-encoded (libx264, libx265 or ffmpeg's MPEG-2 encoder), everything else is copied
+- removed parts stay on the timeline, marked, and can be moved or restored at any time; only the export leaves them out and the opened file is never changed
+- timeline with an overview bar, a ruler, a video lane and the waveform: it shows which frames will be copied, re-encoded or removed, and zoomed in the type of every frame (I, P and B have slightly different tints)
+- marking with `I`, `O` and `Delete` or by dragging on the ruler; edges can be dragged (with `Alt` from I frame to I frame), moved by one frame or typed as a time or a frame number; undo and redo
+- parts list with checkboxes to switch parts off, and the totals of the export
+- commercial detection: a general detector for any channel (the Comskip method) and one for OzoneTV; the found parts are a proposal and can be fine-tuned
+- playback that jumps over the removed parts or plays them with a "Removed" label, with a volume slider and a list of the audio streams
+- built-in video preview decoded on the graphics card or the processor, or mpv in its own window, kept in step with hdcut in both directions
+- export to the source's container, MKV, MP4 or TS with all audio and subtitle streams copied and the chapters moved with the cuts; what the container cannot hold is left out with a warning
+- project files (`.hdcut`) with the parts, the position and the detector
+- Tools setup: finds ffmpeg, ffprobe and mpv, and downloads ffmpeg and ffprobe (also with `hdcut --get-tools`)
+- 21 languages (English and 20 translations), light and dark theme, scaling, fonts, and colored, monochrome or no icons
+- keyboard shortcuts (`F1` lists them); settings are stored in `config.toml`
+- installers for Windows, Linux and macOS, and updating from within the program
