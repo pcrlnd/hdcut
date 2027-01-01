@@ -130,6 +130,29 @@ fn keys(index: &Index) -> Vec<Key> {
         .collect()
 }
 
+/// The segments to export as ranges to keep: touching ones become one.
+pub fn joined(ranges: &[Range<u32>]) -> Vec<Range<u32>> {
+    let mut out: Vec<Range<u32>> = Vec::new();
+    for r in ranges {
+        match out.last_mut() {
+            Some(last) if last.end >= r.start => last.end = last.end.max(r.end),
+            _ => out.push(r.clone()),
+        }
+    }
+    out
+}
+
+/// The numbers (from 1) of the `segments` that are exported when none are named: all of them,
+/// but not a last one that ends at the end of the file of `total` frames (usually what came after
+/// the programme), unless it is the only one or `last_too`.
+pub fn default_segments(segments: &[Range<u32>], total: u32, last_too: bool) -> Vec<usize> {
+    let mut count = segments.len();
+    if !last_too && count > 1 && segments.last().is_some_and(|r| r.end == total) {
+        count -= 1;
+    }
+    (1..=count).collect()
+}
+
 /// The plan of exporting `index` without what `cuts` removes.
 pub fn plan(index: &Index, cuts: &CutList) -> ExportPlan {
     plan_of(index, cuts.kept(index.len()))
@@ -261,6 +284,20 @@ mod tests {
             assert_eq!(fate == FrameFate::Removed, !wanted.contains(&n), "{n}");
             assert_eq!(fate == FrameFate::Reencoded, holds(plan.reencoded_ranges(), n), "{n}");
         }
+    }
+
+    #[test]
+    fn touching_segments_are_joined() {
+        assert_eq!(joined(&[0..10, 10..20, 30..40]), [0..20, 30..40]);
+    }
+
+    #[test]
+    fn the_last_segment_at_the_end_is_not_a_default_one() {
+        assert_eq!(default_segments(&[0..10, 20..30, 40..50], 50, false), [1, 2]);
+        assert_eq!(default_segments(&[0..10, 20..30, 40..50], 60, false), [1, 2, 3]);
+        assert_eq!(default_segments(&[40..50], 50, false), [1]);
+        assert_eq!(default_segments(&[0..10, 40..50], 50, true), [1, 2]);
+        assert!(default_segments(&[], 50, false).is_empty());
     }
 
     #[test]

@@ -6,7 +6,7 @@ use crate::history::History;
 use crate::i18n::{tr, trf};
 use crate::icons;
 use crate::index::{self, Index};
-use crate::media::{self, MediaInfo};
+use crate::media::MediaInfo;
 use crate::project::Project;
 use crossbeam_channel::{Receiver, TryRecvError};
 use eframe::egui::{self, RichText};
@@ -105,17 +105,7 @@ impl CutApp {
         let (tx, rx) = crossbeam_channel::bounded(1);
         let (p, c, path, ctx) = (progress.clone(), cancel.clone(), video.clone(), self.ctx.clone());
         std::thread::spawn(move || {
-            let result = media::probe(&tools, &path).and_then(|media| {
-                if c.load(Ordering::Relaxed) {
-                    return Err(index::CANCELLED.to_owned());
-                }
-                let index = index::load_or_build(&tools, &media, &p, &c)?;
-                if index.is_empty() {
-                    return Err(tr("The file has no video frames").to_owned());
-                }
-                Ok((media, index))
-            });
-            let _ = tx.send(result);
+            let _ = tx.send(index::read_video(&tools, &path, &p, &c));
             ctx.request_repaint();
         });
         // Replacing a running job cancels it.
@@ -124,6 +114,12 @@ impl CutApp {
 
     pub(super) fn poll_opening(&mut self) {
         let Some(job) = &self.opening else { return };
+        // While a question is open the result waits in its channel: a new video would replace the project
+        // the question is about.
+        if self.pending.is_some() {
+            self.ctx.request_repaint_after(Duration::from_millis(100));
+            return;
+        }
         let result = match job.rx.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => {
@@ -296,6 +292,10 @@ impl CutApp {
             return;
         };
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        // The question must be seen: a minimized window comes back.
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.request_repaint();
         self.pending = Some(question);
     }
 

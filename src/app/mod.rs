@@ -33,7 +33,7 @@ mod player;
 mod preview;
 mod rows;
 mod settings;
-mod time;
+pub(crate) mod time;
 mod timeline;
 mod toolbar;
 mod tools_window;
@@ -49,7 +49,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Extensions of the videos hdcut cuts.
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mkv", "ts", "m4v", "mov", "m2ts", "mts"];
 /// Extension of a project file.
-const PROJECT_EXTENSION: &str = "hdcut";
+pub(crate) const PROJECT_EXTENSION: &str = "hdcut";
 /// Height of the splitter between the preview and the timeline.
 const SPLITTER: f32 = 7.0;
 
@@ -116,6 +116,8 @@ pub struct CutApp {
     show_tools: bool,
     tools_window: Option<ToolsWindow>,
     mpv_finder: MpvFinder,
+    /// The size of the cache folder as the Tools menu shows it, and when it was measured.
+    cache_size: Option<(Instant, u64)>,
     logo: Option<TextureHandle>,
     /// The flags of View > Language in the order of `Lang::ALL`, loaded when the submenu is first opened.
     flags: Option<Vec<TextureHandle>>,
@@ -178,6 +180,7 @@ impl CutApp {
             show_tools: false,
             tools_window: None,
             mpv_finder: MpvFinder::default(),
+            cache_size: None,
             logo,
             flags: None,
             applied_theme: None,
@@ -276,6 +279,17 @@ impl CutApp {
 }
 
 impl eframe::App for CutApp {
+    // eframe calls this before every `ui`, and alone while the window is hidden or minimized: what a close
+    // needs is here.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // First: an export that ended meanwhile does not count as running in the question.
+        self.poll_export();
+        if crate::console::quit_requested() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        self.guard_close(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         #[cfg(debug_assertions)]
         let _timer = debug::SlowFrame(Instant::now());
@@ -289,17 +303,12 @@ impl eframe::App for CutApp {
         if self.show_tools || self.cfg.video_player == crate::config::VideoPlayer::Mpv {
             self.mpv_finder.poll(&self.cfg.mpv_path, &ctx);
         }
-        if crate::console::quit_requested() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         self.open_dropped(dropped);
         #[cfg(target_os = "macos")]
         self.open_dropped(crate::macos_open::take());
-        self.guard_close(&ctx);
         self.poll_opening();
         self.poll_detect();
-        self.poll_export();
         self.handle_keys(&ctx);
         if self.doc.is_some() {
             self.player_poll();
@@ -331,6 +340,8 @@ impl eframe::App for CutApp {
     }
 
     fn on_exit(&mut self) {
+        // A safety net: an export left running would leave its temporary file behind.
+        self.export.stop_and_wait();
         let ctx = self.ctx.clone();
         self.save_config(&ctx, true);
         if let Some(path) = self.relaunch.take() {

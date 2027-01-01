@@ -57,6 +57,9 @@ struct State {
 
 struct Shared {
     state: Mutex<State>,
+    /// The id of the current stream, for the audio callback: a stream that was replaced or stopped goes silent
+    /// even when its command did not fit in the queue.
+    current: AtomicU64,
     /// Frames of the stream the audio callback has taken so far, and the stream it counted them for.
     played: AtomicU64,
     cb_gen: AtomicU64,
@@ -194,17 +197,28 @@ impl Core {
         let _ = self.free_tx.try_send(c);
     }
 
+    /// Forgets the queue and goes on with stream `sid`, when it is newer than the one played.
+    fn switch_to(&mut self, sid: u64) {
+        if sid > self.sid {
+            while let Some(e) = self.queue.pop_front() {
+                self.retire(e.chunk);
+            }
+            self.sid = sid;
+            self.pos = 0;
+            self.finished = false;
+        }
+    }
+
     fn drain_commands(&mut self) {
+        // The newest stream first: what is queued of an older one is not played, whatever commands got through.
+        self.switch_to(self.shared.current.load(Ordering::Acquire));
         while let Ok(cmd) = self.rx.try_recv() {
+            // A command of a newer stream than that (made meanwhile) starts it, also when its Reset was lost.
             match cmd {
-                Cmd::Reset { sid } => {
-                    while let Some(e) = self.queue.pop_front() {
-                        self.retire(e.chunk);
-                    }
-                    self.sid = sid;
-                    self.pos = 0;
-                    self.finished = false;
-                }
+                Cmd::Reset { sid } | Cmd::Push { sid, .. } | Cmd::Cut { sid, .. } | Cmd::Finish { sid } => self.switch_to(sid),
+            }
+            match cmd {
+                Cmd::Reset { .. } => {}
                 Cmd::Push { sid, chunk } if sid == self.sid => {
                     // Not before the end of what is queued; a queue full of chunks drops the new one.
                     if self.queue.len() < self.capacity {
@@ -299,6 +313,7 @@ pub struct Control {
 pub(crate) fn engine(rate: u32) -> (Control, Core) {
     let shared = Arc::new(Shared {
         state: Mutex::new(State::default()),
+        current: AtomicU64::new(0),
         played: AtomicU64::new(0),
         cb_gen: AtomicU64::new(0),
         volume: AtomicU32::new(1.0f32.to_bits()),
@@ -413,9 +428,9 @@ impl Control {
     }
 
     /// Never waits: it is called by the window's thread. The channel is only full when the device
-    /// has stopped taking sound.
-    fn send(&self, cmd: Cmd) {
-        let _ = self.tx.try_send(cmd);
+    /// has stopped taking sound: false then, and the command is lost.
+    fn send(&self, cmd: Cmd) -> bool {
+        self.tx.try_send(cmd).is_ok()
     }
 
     /// Frees what the audio callback is done with (the callback itself frees nothing big).
@@ -429,6 +444,7 @@ impl Control {
         s.sid += 1;
         s.open = open;
         s.total = total;
+        self.shared.current.store(s.sid, Ordering::Release);
         s.sid
     }
 
@@ -437,7 +453,10 @@ impl Control {
         let chunk = Arc::new(Chunk { start: 0, frames });
         let sid = self.new_stream(false, chunk.end());
         self.send(Cmd::Reset { sid });
-        self.send(Cmd::Push { sid, chunk });
+        if !self.send(Cmd::Push { sid, chunk }) {
+            // The sound is lost: nothing plays, instead of a stream that never ends.
+            self.shared.state.lock().unwrap().total = 0;
+        }
         self.send(Cmd::Finish { sid });
     }
 
@@ -549,9 +568,14 @@ impl Opening {
             };
             // Nobody waiting any more: the player is dropped here, and the stream with it.
             let _ = tx.send(result);
+            // With both ends gone, a result nobody took is dropped too.
+            drop(tx);
             wake();
-            let _ = kept.recv();
-            drop(stream);
+            // Without a stream there is nothing to keep (and nobody to drop `keep`).
+            if let Some(stream) = stream {
+                let _ = kept.recv();
+                drop(stream);
+            }
         });
         // Without a thread the channel is closed, which `poll` reports.
         if let Err(e) = spawned {
@@ -872,6 +896,50 @@ mod tests {
         let feed2 = ctl.begin_stream();
         feed2.push(Arc::new(Chunk { start: 0, frames: ramp(7000, 10) }));
         assert_eq!(pull(&mut core, 5)[0], Some(7000.0));
+    }
+
+    #[test]
+    fn a_stop_with_a_full_command_queue_silences_the_old_stream() {
+        let (ctl, mut core) = engine(1000);
+        let feed = ctl.begin_stream();
+        feed.push(Arc::new(Chunk { start: 0, frames: ramp(0, 100) }));
+        assert_eq!(pull(&mut core, 10)[9], Some(9.0));
+        // The device stalls: the queue fills up, and the stop's command does not fit.
+        while ctl.tx.try_send(Cmd::Finish { sid: 0 }).is_ok() {}
+        let t = Instant::now();
+        ctl.stop();
+        assert!(t.elapsed() < Duration::from_millis(100), "the stop waited");
+        assert!(ctl.position().is_none());
+        assert!(pull(&mut core, 20).iter().all(Option::is_none), "the old stream still sounds");
+        // The next play is heard.
+        ctl.play(ramp(500, 10));
+        assert_eq!(pull(&mut core, 5)[0], Some(500.0));
+    }
+
+    #[test]
+    fn a_play_that_does_not_fit_in_the_queue_does_not_stay_playing() {
+        let (ctl, mut core) = engine(1000);
+        while ctl.tx.try_send(Cmd::Finish { sid: 0 }).is_ok() {}
+        ctl.play(ramp(0, 100));
+        pull(&mut core, 10);
+        assert!(ctl.position().is_none());
+    }
+
+    #[test]
+    fn a_failed_opening_leaves_no_thread_behind() {
+        thread_local! {
+            /// Dropped when its thread ends, which disconnects the channel.
+            static ALIVE: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) };
+        }
+        let (alive, ended) = std::sync::mpsc::channel();
+        let _opening = Opening::start::<()>(
+            move || {
+                ALIVE.with(|a| *a.borrow_mut() = Some(alive));
+                Err("no device".to_owned())
+            },
+            || {},
+        );
+        assert_eq!(ended.recv_timeout(Duration::from_secs(5)), Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
     }
 
     #[test]

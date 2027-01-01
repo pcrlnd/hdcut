@@ -5,10 +5,11 @@
 use super::colors::Palette;
 use super::view::{self, Step, View};
 use super::{CutApp, Document, time};
+use crate::audio_cut::stretches;
 use crate::edit::{Origin, SelectionMode};
 use crate::i18n::{tr, trf};
 use crate::icons;
-use crate::index::FrameKind;
+use crate::index::{AudioTrack, FrameKind, Index};
 use crate::plan::FrameFate;
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Painter, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
@@ -24,6 +25,8 @@ const CELLS_PPF: f64 = 4.0;
 const LETTERS_PPF: f64 = 11.0;
 /// Least width of a mark of re-encoded frames, so that it shows at every zoom.
 const MARK_W: f32 = 3.0;
+/// From this width on every audio packet is a cell of its own in the waveform.
+const PACKETS_PX: f32 = 7.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Drag {
@@ -512,6 +515,17 @@ impl CutApp {
             }
         }
 
+        // The audio packets of the stream the waveform is of.
+        let audio = areas.wave.and_then(|wave| {
+            let stream = self.player.stream.min(doc.media.audio.len().checked_sub(1)?);
+            let track = doc.index.audio_track(doc.media.audio[stream].stream_index)?;
+            Some((wave, audio_cells(wave, &view, doc, track)?))
+        });
+        let stripes = palette.removed.gamma_multiply(if cells { 0.28 } else { 0.45 });
+        if let Some((wave, packets)) = &audio {
+            draw_audio_cells(&painter, *wave, packets, palette);
+        }
+
         if let (Some(wave), Some(overview)) = (areas.wave, self.waveform()) {
             let mid = wave.center().y;
             let half = wave.height() / 2.0 - 2.0;
@@ -531,6 +545,9 @@ impl CutApp {
                 x += 1.0;
             }
         }
+        if let Some((wave, packets)) = &audio {
+            hatch_audio_cells(&painter, *wave, packets, stripes);
+        }
         if let Some(wave) = areas.wave {
             painter.hline(lanes.x_range(), wave.top(), Stroke::new(1.0, palette.line));
         }
@@ -538,13 +555,14 @@ impl CutApp {
         // Parts, only those in sight.
         let keeps = doc.cuts.mode() == SelectionMode::Keep;
         let small = FontId::proportional(11.5);
-        let stripes = palette.removed.gamma_multiply(if cells { 0.28 } else { 0.45 });
+        // With audio cells, the waveform shows itself what is removed, to the packet.
+        let cover = if audio.is_some() { video } else { lanes };
         // Keep mode: what is removed lies between the parts.
         if keeps {
             for r in doc.cuts.removed(len).iter().filter(|r| r.end >= first && r.start <= last) {
                 let x0 = screen_x(video, &view, r.start as f64);
                 let x1 = screen_x(video, &view, r.end as f64).max(x0 + 1.5);
-                let shown = Rect::from_min_max(pos2(x0, lanes.top()), pos2(x1, lanes.bottom())).intersect(lanes);
+                let shown = Rect::from_min_max(pos2(x0, lanes.top()), pos2(x1, lanes.bottom())).intersect(cover);
                 painter.rect_filled(shown, 0.0, palette.removed_fill);
                 hatch(&painter, shown, stripes, 10.0);
                 pill(&painter, shown, video.top() + 11.0, tr("Removed"), small.clone(), palette.removed, palette.lane);
@@ -560,8 +578,9 @@ impl CutApp {
             let selected = self.selected_part == Some(i);
             if part.on {
                 if !keeps {
-                    painter.rect_filled(shown, 0.0, palette.removed_fill);
-                    hatch(&painter, shown, stripes, 10.0);
+                    let covered = area.intersect(cover);
+                    painter.rect_filled(covered, 0.0, palette.removed_fill);
+                    hatch(&painter, covered, stripes, 10.0);
                 }
                 let edge = if keeps { palette.kept } else { palette.removed };
                 for x in [x0, x1] {
@@ -610,29 +629,19 @@ impl CutApp {
             }
         }
 
-        if cells {
-            let letters = view.ppf >= LETTERS_PPF && video.height() >= 34.0;
+        if cells && view.ppf >= LETTERS_PPF && video.height() >= 34.0 {
             let size = (view.ppf as f32 * 0.7).clamp(9.0, 13.0);
             for n in first..last {
                 let x = screen_x(video, &view, n as f64);
-                let kind = doc.index.frames[n as usize].kind;
-                if kind == FrameKind::I {
-                    // I frames: a bar on top and a frame around the cell.
-                    let cell = Rect::from_min_max(pos2(x, cell_area.top()), pos2(x + view.ppf as f32 - 1.0, cell_area.bottom()));
-                    painter.rect_stroke(cell, 1.0, Stroke::new(1.0, palette.text), StrokeKind::Inside);
-                    painter.rect_filled(Rect::from_min_size(cell.min, vec2(cell.width(), 3.0)), 0.0, palette.text);
-                }
-                if letters {
-                    // The weak colour is lost on the fill of a re-encoded or removed cell.
-                    let b_color = if doc.plan.fate(n) == FrameFate::Copied { palette.weak } else { palette.text };
-                    let (letter, color, size) = match kind {
-                        FrameKind::I => ("I", palette.text, size + 2.0),
-                        FrameKind::P => ("P", palette.text, size),
-                        FrameKind::B => ("B", b_color, size),
-                    };
-                    let at = pos2(x + view.ppf as f32 / 2.0, video.center().y + 3.0);
-                    painter.text(at, Align2::CENTER_CENTER, letter, FontId::monospace(size), color);
-                }
+                // The weak colour is lost on the fill of a re-encoded or removed cell.
+                let b_color = if doc.plan.fate(n) == FrameFate::Copied { palette.weak } else { palette.text };
+                let (letter, color) = match doc.index.frames[n as usize].kind {
+                    FrameKind::I => ("I", palette.text),
+                    FrameKind::P => ("P", palette.text),
+                    FrameKind::B => ("B", b_color),
+                };
+                let at = pos2(x + view.ppf as f32 / 2.0, video.center().y + 3.0);
+                painter.text(at, Align2::CENTER_CENTER, letter, FontId::monospace(size), color);
             }
         }
     }
@@ -670,6 +679,84 @@ impl CutApp {
             palette.position,
             Stroke::NONE,
         ));
+    }
+}
+
+/// An audio packet in sight: where it is on the screen and whether the export leaves it out.
+struct AudioCell {
+    x0: f32,
+    x1: f32,
+    removed: bool,
+}
+
+/// The first of `0..n` that `before` does not hold for.
+fn first_not(n: usize, before: impl Fn(usize) -> bool) -> usize {
+    let (mut low, mut high) = (0, n);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if before(mid) {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    low
+}
+
+/// Where `t` seconds are on the screen.
+fn time_x(rect: Rect, view: &View, index: &Index, t: f64) -> f32 {
+    let n = index.frame_at(t);
+    screen_x(rect, view, n as f64 + (t - index.time(n)) / index.frame_duration())
+}
+
+/// The packets in sight, when they are wide enough to be cells.
+fn audio_cells(rect: Rect, view: &View, doc: &Document, track: &AudioTrack) -> Option<Vec<AudioCell>> {
+    let index = &doc.index;
+    let dur = index.frame_duration();
+    let time_at = |f: f64| {
+        let n = f.floor().clamp(0.0, index.len().saturating_sub(1) as f64);
+        index.time(n as u32) + (f - n).clamp(0.0, 1.0) * dur
+    };
+    let (start, end) = (time_at(view.first), time_at(view.first + view.visible(rect.width() as f64)));
+    let count = track.packets.len();
+    let from = first_not(count, |i| track.time(i) + track.duration(i) <= start);
+    let to = first_not(count, |i| track.time(i) < end);
+    if from >= to || ((view.ppf * track.duration(from) / dur) as f32) < PACKETS_PX {
+        return None;
+    }
+    let kept = stretches(index, track, &doc.plan.kept);
+    let cell = |i: usize| {
+        let t = track.time(i);
+        let next = kept.partition_point(|s| s.packets.end <= i);
+        AudioCell {
+            x0: time_x(rect, view, index, t),
+            x1: time_x(rect, view, index, t + track.duration(i)),
+            removed: kept.get(next).is_none_or(|s| !s.packets.contains(&i)),
+        }
+    };
+    Some((from..to).map(cell).collect())
+}
+
+fn draw_audio_cells(painter: &Painter, wave: Rect, cells: &[AudioCell], palette: &Palette) {
+    let area = wave.shrink2(vec2(0.0, 2.0));
+    for c in cells {
+        let cell = Rect::from_min_max(pos2(c.x0, area.top()), pos2(c.x1 - 1.0, area.bottom()));
+        painter.rect_filled(cell, 1.0, palette.copied_fill);
+        if c.removed {
+            painter.rect_filled(cell, 1.0, palette.removed_fill);
+        }
+    }
+}
+
+/// Stripes over every run of removed packets, above the waveform.
+fn hatch_audio_cells(painter: &Painter, wave: Rect, cells: &[AudioCell], color: Color32) {
+    for run in cells.chunk_by(|a, b| a.removed == b.removed) {
+        if let (Some(first), Some(last)) = (run.first(), run.last())
+            && first.removed
+        {
+            let area = Rect::from_min_max(pos2(first.x0, wave.top()), pos2(last.x1, wave.bottom()));
+            hatch(painter, area.intersect(wave), color, 10.0);
+        }
     }
 }
 

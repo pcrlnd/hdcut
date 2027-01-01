@@ -87,6 +87,14 @@ pub fn command(program: &Path) -> Command {
     cmd
 }
 
+/// Keeps Ctrl+C in the terminal from ending an export's child while the window asks what to do: unix sends it to
+/// the whole process group, so the child gets one of its own.
+pub fn own_group(cmd: &mut Command) -> &mut Command {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(cmd, 0);
+    cmd
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,5 +103,17 @@ mod tests {
     fn manual_without_a_path_finds_nothing() {
         assert!(locate(ToolsMode::Manual, "  ").is_none());
         assert!(locate(ToolsMode::Manual, "/no/such/folder/ffmpeg").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_export_child_has_a_process_group_of_its_own() {
+        let mut child = own_group(Command::new("sleep").arg("10")).spawn().unwrap();
+        // SAFETY: getpgid only reads; 0 is this process.
+        let (ours, theirs) = unsafe { (libc::getpgid(0), libc::getpgid(child.id() as libc::pid_t)) };
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(theirs, child.id() as libc::pid_t);
+        assert_ne!(theirs, ours);
     }
 }

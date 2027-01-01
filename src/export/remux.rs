@@ -32,7 +32,7 @@ const TAIL: f64 = 2.0;
 
 /// An end that stands for "to the end of the file".
 pub const OPEN: f64 = 1e9;
-const WRAP_SECONDS: f64 = 8_589_934_592.0 / 90000.0;
+pub const WRAP_SECONDS: f64 = 8_589_934_592.0 / 90000.0;
 
 /// `a+b+...` as a balanced tree, so that the expression parser's depth stays small.
 pub fn sum(terms: &[String]) -> String {
@@ -93,8 +93,12 @@ fn shift_of(spans: &[Span], at: &str, wraps: bool) -> String {
 /// The setts options of the audio and subtitle packets.
 pub fn shift_filter(spans: &[Span], wraps: bool) -> String {
     let shift = shift_of(spans, "(PTS+DURATION/2)*TB", wraps);
-    // `ld(1)` holds the shift in ticks.
-    let shift = shift.split_once(';').map_or_else(|| "st(1,0)".to_owned(), |(f, s)| format!("{f};st(1,({s})/TB)"));
+    // `ld(1)` holds the shift in whole ticks, so that joined packets touch.
+    let mut shift = shift.split_once(';').map_or_else(|| "st(1,0)".to_owned(), |(f, s)| format!("{f};st(1,round(({s})/TB))"));
+    if wraps {
+        // ffmpeg adds a turn of the clock to times far before the first one: the output time is folded too.
+        let _ = write!(shift, ";st(1,ld(1)+round(floor((PTS*TB-ld(1)*TB+3600)/{WRAP_SECONDS:.6})*{WRAP_SECONDS:.6}/TB))");
+    }
     format!("setts=pts='{shift};PTS-ld(1)':dts='{shift};DTS-ld(1)'")
 }
 

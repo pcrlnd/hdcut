@@ -7,8 +7,10 @@ use crate::config::{FontChoice, IconStyle, RemovedParts, Theme, VideoDecoding, V
 use crate::edit::SelectionMode;
 use crate::i18n::{self, Lang, tr, trf};
 use crate::icons::{self, icon};
+use crate::index;
 use eframe::egui::{self, Color32, Pos2, RichText, Vec2, WidgetText, text::LayoutJob};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// A button or menu label with a coloured icon. The text has the placeholder colour, so egui paints it with the widget's
 /// own text colour (normal, hovered, disabled) like a plain-text button; only a forced text colour is kept.
@@ -331,6 +333,33 @@ impl CutApp {
         }
         let in_use = self.tools.as_ref().map_or(tr("ffmpeg: not found").to_owned(), |t| t.ffmpeg.display().to_string());
         ui.label(RichText::new(in_use).small().weak());
+        ui.separator();
+        let size = self.measured_cache_size();
+        let label = trf!("Clear cache folder ({size})", size = index::bytes_label(size));
+        if Self::entry(ui, size > 0, icons::TRASH, icons::ROSE, &label) {
+            self.clear_cache();
+        }
+        ui.label(RichText::new(index::cache_dir().display().to_string()).small().weak());
+    }
+
+    /// The size of the cache folder, measured at most every 2 seconds.
+    fn measured_cache_size(&mut self) -> u64 {
+        match self.cache_size {
+            Some((at, size)) if at.elapsed() < Duration::from_secs(2) => size,
+            _ => {
+                let size = index::cache_size();
+                self.cache_size = Some((Instant::now(), size));
+                size
+            }
+        }
+    }
+
+    fn clear_cache(&mut self) {
+        let (removed, freed) = index::clear_cache();
+        // Measured again when the menu is next shown.
+        self.cache_size = None;
+        let size = format!("{:.1}", freed as f64 / 1e6);
+        self.info(trf!("Removed {count} cached files ({size} MB)", count = removed, size = size));
     }
 
     fn help_menu(&mut self, ui: &mut egui::Ui) {

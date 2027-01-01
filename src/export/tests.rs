@@ -240,8 +240,15 @@ fn check(tools: &Tools, case: &Case, cuts: &CutList, container: Container, name:
 
     // The audio at the start of every stretch and a little before its end.
     let mut lags = Vec::new();
+    let track = media.audio.first().and_then(|a| index.audio_track(a.stream_index));
+    // The usual duration of a packet of the first audio stream.
+    let packet = track.map_or(0.0, |t| {
+        let mut all: Vec<f64> = (0..t.packets.len()).map(|i| t.duration(i)).collect();
+        all.sort_by(f64::total_cmp);
+        all[all.len() / 2]
+    });
     // Where the file's clock starts again, its audio cannot be addressed by time.
-    let jumps = (1..index.len()).any(|n| index.raw_pts(n) < index.raw_pts(n - 1));
+    let jumps = !index.clock_jumps().is_empty();
     if !media.audio.is_empty() && !jumps {
         let start_of = |p: &Path| -> f64 { probe_lines(tools, &["-show_entries", "format=start_time"], p)[0].parse().unwrap() };
         let source = audio(tools, &media.path, media.container_start);
@@ -275,6 +282,19 @@ fn check(tools: &Tools, case: &Case, cuts: &CutList, container: Container, name:
             }
         }
     }
+    // The packets are joined end to end, unless the source's sound itself has holes.
+    let off = |a: f64, b: f64| (b - a - packet).abs() > 0.0015;
+    if let Some(t) = track
+        && !jumps
+        && !(1..t.packets.len()).any(|i| off(t.time(i - 1), t.time(i)))
+    {
+        let times: Vec<f64> = probe_lines(tools, &["-select_streams", "a:0", "-show_entries", "packet=pts_time"], &output)
+            .iter()
+            .filter_map(|l| l.split(',').next()?.parse().ok())
+            .collect();
+        let steps: Vec<(f64, f64)> = times.windows(2).filter(|w| off(w[0], w[1])).map(|w| (w[0], w[1] - w[0])).collect();
+        assert!(steps.is_empty(), "{name}: audio steps {:?}", &steps[..steps.len().min(8)]);
+    }
     let (lost_source, lost_export) = default_losses(tools, case, &plan, &output);
     println!("RESULT {name}: default decoding loses {lost_source} kept frames of the source, {lost_export} of the export");
     let worst_lag = lags.iter().map(|l| l.0.abs()).max().unwrap_or(0);
@@ -300,7 +320,8 @@ fn check(tools: &Tools, case: &Case, cuts: &CutList, container: Container, name:
     assert_eq!((missing, extra, bad.len(), backwards), (0, 0, 0, 0), "{name}");
     assert_eq!(uneven, 0, "{name}: uneven time stamps");
     assert!(lost_export <= lost_source, "{name}: players lose more pictures than in the source");
-    assert!(worst_lag <= 700, "{name}: audio lag {lags:?}");
+    let most_lag = (packet * 48000.0 / 2.0) as i64 + 200;
+    assert!(worst_lag <= most_lag, "{name}: audio lag {lags:?}");
 }
 
 /// Cuts that begin and end on I, P and B frames, inside one GOP, at key frames and at the ends.
@@ -776,45 +797,59 @@ fn kept_beginning() {
     }
 }
 
-/// A recording whose clock starts again in the middle.
+/// A recording whose clock starts again in the middle, a little, ten minutes and two hours back.
 #[test]
 #[ignore]
 fn clock_starts_again() {
     let t = tools();
     let dir = scratch();
-    for (file, seed) in [("jump-a.ts", 11), ("jump-b.ts", 12)] {
+    let make = |file: &str, seed: u32, offset: u32| {
         run(
             &t,
             &format!(
                 "-f lavfi -i testsrc2=s=320x176:r=25:d=20 -f lavfi -i anoisesrc=r=48000:c=pink:a=0.4:seed={seed}:d=20 -map 0:v -map 1:a \
-                 -c:v libx264 -g 30 -bf 3 -pix_fmt yuv420p -c:a mp2 -shortest {file}"
+                 -c:v libx264 -g 30 -bf 3 -pix_fmt yuv420p -c:a mp2 -shortest -output_ts_offset {offset} {file}"
             ),
         );
-    }
-    let mut both = std::fs::read(dir.join("jump-a.ts")).unwrap();
-    both.extend(std::fs::read(dir.join("jump-b.ts")).unwrap());
-    std::fs::write(dir.join("jump.ts"), both).unwrap();
-    let case = open(&t, &dir.join("jump.ts"));
-    let mut cuts = CutList::default();
-    cuts.add(100, 160, Origin::Manual);
-    cuts.add(700, 760, Origin::Manual);
-    check(&t, &case, &CutList::default(), Container::Ts, "jump-whole");
-    check(&t, &case, &cuts, Container::Ts, "jump-ts");
-    check(&t, &case, &cuts, Container::Mp4, "jump-mp4");
-    // Each kept second of sound is there once.
-    let seconds: f64 = probe_lines(&t, &["-select_streams", "a:0", "-show_entries", "stream=duration"], &scratch().join("jump-mp4.mp4"))[0]
-        .parse()
-        .unwrap();
-    let frames = case.index.len() - 120;
-    println!("RESULT jump: audio {seconds:.2} s for {:.2} s of video", frames as f64 / 25.0);
-    assert!((seconds - frames as f64 / 25.0).abs() < 0.2);
-    // The same number of audio packets in the TS as the kept time holds.
-    let count = |name: &str| {
-        probe_lines(&t, &["-select_streams", "a:0", "-show_entries", "packet=pts"], &scratch().join(name)).len() as f64
     };
-    let (ts, whole) = (count("jump-ts.ts"), count("jump-whole.ts"));
-    println!("RESULT jump: {ts} audio packets of {whole} in the TS");
-    assert!((ts / whole - 880.0 / 1000.0).abs() < 0.01);
+    make("jump-a.ts", 11, 36000);
+    for (back, offset) in [(0, 36000), (600, 35400), (7200, 28800)] {
+        make("jump-b.ts", 12, offset);
+        let mut both = std::fs::read(dir.join("jump-a.ts")).unwrap();
+        both.extend(std::fs::read(dir.join("jump-b.ts")).unwrap());
+        std::fs::write(dir.join("jump.ts"), both).unwrap();
+        let case = open(&t, &dir.join("jump.ts"));
+        let mut cuts = CutList::default();
+        cuts.add(100, 160, Origin::Manual);
+        cuts.add(700, 760, Origin::Manual);
+        let (whole_name, ts_name, mp4_name) = (format!("jump-whole-{back}"), format!("jump-ts-{back}"), format!("jump-mp4-{back}"));
+        check(&t, &case, &CutList::default(), Container::Ts, &whole_name);
+        check(&t, &case, &cuts, Container::Ts, &ts_name);
+        check(&t, &case, &cuts, Container::Mp4, &mp4_name);
+        let (ts_file, mp4_file) = (scratch().join(format!("{ts_name}.ts")), scratch().join(format!("{mp4_name}.mp4")));
+        // Each kept second of sound is there once.
+        let seconds: f64 =
+            probe_lines(&t, &["-select_streams", "a:0", "-show_entries", "stream=duration"], &mp4_file)[0].parse().unwrap();
+        let frames = case.index.len() - 120;
+        println!("RESULT jump {back}: audio {seconds:.2} s for {:.2} s of video", frames as f64 / 25.0);
+        assert!((seconds - frames as f64 / 25.0).abs() < 0.2);
+        // Sound and picture end together.
+        let last = |stream: &str, path: &Path| {
+            probe_lines(&t, &["-select_streams", stream, "-show_entries", "packet=pts_time"], path)
+                .iter()
+                .filter_map(|l| l.split(',').next()?.parse::<f64>().ok())
+                .fold(f64::MIN, f64::max)
+        };
+        for file in [&ts_file, &mp4_file] {
+            let (sound, picture) = (last("a:0", file), last("v:0", file));
+            assert!((sound - picture).abs() < 0.2, "{back}: the sound ends at {sound}, the picture at {picture}");
+        }
+        // The same number of audio packets in the TS as the kept time holds.
+        let count = |path: &Path| probe_lines(&t, &["-select_streams", "a:0", "-show_entries", "packet=pts"], path).len() as f64;
+        let (ts, whole) = (count(&ts_file), count(&scratch().join(format!("{whole_name}.ts"))));
+        println!("RESULT jump {back}: {ts} audio packets of {whole} in the TS");
+        assert!((ts / whole - 880.0 / 1000.0).abs() < 0.01);
+    }
 }
 
 /// A picture near a cut that cannot be decoded, and quality 0.

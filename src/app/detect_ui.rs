@@ -2,16 +2,13 @@
 //! the result into the cut list as one undo step.
 
 use super::{CutApp, time};
-use crate::detect::{self, Found};
+use crate::detect::{self, Found, MIN_LEFTOVER};
 use crate::history::Kind;
 use crate::i18n::{tr, trf};
 use crate::icons;
 use eframe::egui::{self, RichText};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-
-/// Seconds.
-const MIN_LEFTOVER: f64 = 10.0;
 
 pub struct Detecting {
     name: &'static str,
@@ -112,7 +109,6 @@ impl CutApp {
         let Some(doc) = &self.doc else { return };
         let seconds: f64 = found.parts.iter().map(|&(a, b)| time::of(&doc.index, b) - time::of(&doc.index, a)).sum();
         let count = found.parts.len();
-        // What a manual part leaves of a found range is dropped when shorter than this.
         let min_frames = (MIN_LEFTOVER / doc.index.frame_duration()).round() as u32;
         let total = doc.index.len();
         let summary = if count == 0 {

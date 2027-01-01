@@ -10,6 +10,8 @@
 
 Cut parts out of mp4, mkv and ts recordings frame by frame: mark them on the timeline (by hand or with commercial detection), check the result in the preview, and export. Only the frames around the cuts are re-encoded, the rest is copied.
 
+![img](assets/image.webp)
+
 ## Install
 
 Windows (PowerShell):
@@ -36,7 +38,8 @@ Options, install locations and manual downloads: [docs/install.md](docs/install.
 - detects commercials with a general detector (modelled on [Comskip](https://github.com/erikkaashoek/Comskip)) or a TV network specific one (OzoneTV), and lets you fine-tune the result
 - shows the picture in a built-in preview or in mpv, started and controlled by hdcut
 - plays marked parts with a "removed" label or jumps over them
-- exports to the source's container, mkv, mp4 or ts, all of it or only some segments (for example one file per episode)
+- exports to the source's container, mkv, mp4 or ts, all of it or only some segments (for example one file per episode); what runs to the end of the recording is left out unless asked for
+- exports from the command line without a window, with commercial detection or a saved project
 - saves the work as a `.hdcut` project file to continue later
 
 [Manual](docs/manual.md) · [Install](docs/install.md) · [Configuration](docs/configuration.md) · [Changelog](changelog.md)

@@ -14,7 +14,7 @@ hdcut needs ffmpeg and ffprobe to open and export files (see [Requirements](inst
 
 Open a video or a project with File > Open... (Ctrl+O), the Open button, by dropping it on the window or by giving it on the [command line](#command-line). One file is open at a time; of several dropped files only the first is opened. The open dialog offers `mp4`, `mkv`, `ts`, `m4v`, `mov`, `m2ts` and `mts`.
 
-The first opening reads the whole file to build an index of its frames, so that hdcut can go to any exact frame. A progress bar shows this, and Cancel stops it. The index is cached in the folder `hdcut` in the system temp folder, so opening the same file again is quick. The file is read again when its path, size or modification time has changed.
+The first opening reads the whole file to build an index of its frames and audio packets, so that hdcut can go to any exact frame. A progress bar shows this, and Cancel stops it. The index is cached in the folder `hdcut` in the system temp folder, so opening the same file again is quick. The file is read again when its path, size or modification time has changed. The waveform is cached there too. The oldest files are removed by themselves: the newest 200 indexes and 100 waveforms stay. Tools > Clear cache folder shows the size of these files and empties the folder of them; the next opening then reads the file again.
 
 If there are unsaved changes, hdcut asks before it opens another file or quits. An asterisk in the window title shows that there are unsaved changes.
 
@@ -46,7 +46,9 @@ The same colours and labels are used everywhere:
 
 The re-encoded frames follow every change of the parts, so you see what the export will do before you run it.
 
-Zoomed in far enough, every frame is a cell of its own, and closer still the cell shows its type: I, P or B. I frames also have a bar on top and an outline. The cells of I, P and B frames have a slightly different tint, so you can tell them apart before the letters fit. Zoomed out, small ticks mark the I frames as long as there is room between them.
+Zoomed in far enough, every frame is a cell of its own, and closer still the cell shows its type: I, P or B. The cells of I, P and B frames have a slightly different tint, so you can tell them apart before the letters fit. Zoomed out, small ticks mark the I frames as long as there is room between them.
+
+Zoomed in further, the waveform shows the audio packets of the chosen stream as cells, in the frames' colours for copied and removed. Audio can only be cut between packets, so its cuts can lie a little beside those of the video.
 
 Zoom with the mouse wheel (around the pointer), a pinch, or + and - (around the current position). F shows the whole recording. Shift+wheel or a drag with the middle button moves the timeline sideways. Hover over a frame to see its time, number, type and whether it is copied, re-encoded or removed.
 
@@ -159,8 +161,9 @@ mpv is found automatically; Tools > Tools setup… can set its location. If it i
 
 File > Export... (Ctrl+E) or the Export button opens the export window:
 
-- **Output file**: `<name>_cut.<extension>` next to the opened file, or in the folder of the last export if that was elsewhere (with chosen segments, `<name>_cut_<segments>.<extension>`). An existing file is overwritten, after the warning shown in the window; the opened file itself is refused.
-- **Segments to export** (shown when there are at least two): a field and a check box for every segment, to export only some of them. Blank means all; otherwise for example `1-3`, `1, 4-6` or `4-`. While you mark what to keep, the numbers are those of the parts in the list and on the timeline (switched-off parts have none); otherwise the segments are the kept stretches between the removed parts, numbered from the start. The proposed file name gets the numbers, `<name>_cut_1-3.<extension>`, unless you have changed it yourself. "Back" after the export goes on with the next ones, for example one file per episode.
+- **Output file**: `<name>_cut.<extension>` next to the opened file, or in the folder of the last export if that was elsewhere (with segments other than the default ones, `<name>_cut_<segments>.<extension>`). An existing file is overwritten, after the warning shown in the window; the opened file itself is refused.
+- **Segments to export** (shown when there are at least two): a field and a check box for every segment, to export only some of them. Blank means the default ones, which the empty field shows: all of them, except a last one that runs to the end of the recording (see below). Otherwise for example `1-3`, `1, 4-6` or `4-`. While you mark what to keep, the numbers are those of the parts in the list and on the timeline (switched-off parts have none); otherwise the segments are the kept stretches between the removed parts, numbered from the start. The proposed file name gets the numbers, `<name>_cut_1-3.<extension>`, unless you have changed it yourself. "Back" after the export goes on with the next ones, for example one file per episode.
+- **Also export the last segment, which runs to the end of the recording** (shown when there is such a segment): a last segment that ends where the file ends is usually what came after the program, so it is not exported unless this is checked. It can be changed while the segments field is blank; typed numbers say themselves what is exported. A single segment is always exported. The timeline and the totals of the parts list still show the last segment as kept.
 - **Container**: Same as the source (the default), MKV, MP4 or TS.
 - **Quality of the re-encoded frames**: 0 to 40, default 16. Lower is better and larger.
 
@@ -178,7 +181,7 @@ H.264, HEVC and MPEG-2 video can be cut; other codecs are refused. The re-encode
 
 ### Audio, subtitles and the rest
 
-- All audio and subtitle streams are copied, never encoded again. Audio is cut between its own packets, so an audio cut is exact to within one packet (a few tens of milliseconds at most for the usual formats).
+- All audio and subtitle streams are copied, never encoded again. Audio is cut between its own packets, which are joined without gaps or overlaps. The first packet after each cut is chosen with the difference left from the cuts before, so the sound is never more than half a packet off (12 ms for MP2, 16 ms for AC-3) and this does not add up. Holes in the recording's own sound stay.
 - What the target container cannot hold is left out, with a warning. MKV takes practically everything (MP4 text subtitles are converted to SRT). MP4 takes the common audio codecs and only MP4 text and DVD subtitles. TS takes the common broadcast audio codecs and DVB subtitles and teletext.
 - Chapters are moved with the cuts; chapters that are removed entirely are dropped.
 - Attachments are kept in MKV only. Data streams are left out.
@@ -245,9 +248,41 @@ On macOS, use Cmd instead of Ctrl.
 
 ```
 hdcut [FILE | PROJECT]
+hdcut -i FILE -o FILE [-d NAME] [--export-last-segment] [--force]
 ```
 
-opens a video or a `.hdcut` project file. Ctrl+C in the console closes the window (asking first about unsaved changes); a second Ctrl+C ends the program at once.
+The first form opens a video or a `.hdcut` project file. Ctrl+C in the console closes the window (asking first about unsaved changes); a second Ctrl+C ends the program at once.
+
+### Exporting without a window
+
+```
+hdcut --input recording.ts --output cut.mkv --detection generic
+```
+
+reads the video, detects the commercials, exports the rest and exits, showing its progress in the console.
+
+| Option | Meaning |
+| --- | --- |
+| `-i FILE`, `--input FILE` | The video or `.hdcut` project to export |
+| `-o FILE`, `--output FILE` | The file to write. Its extension chooses the container: `mp4`, `m4v` or `mov` (MP4), `mkv` (MKV), `ts`, `m2ts` or `mts` (TS) |
+| `-d NAME`, `--detection NAME` | The [detector](#detecting-commercials): `generic` or `ozonetv` |
+| `--export-last-segment` | Also export the last segment when it runs to the end of the recording |
+| `--force` | Replace the output file if it exists |
+
+`--input` and `--output` only work together. The values can also be written as `--input=recording.ts`.
+
+- A video without `--detection` is searched with the general detector.
+- A project is exported with its parts as they were saved. With `--detection` the found parts replace the detected ones of the project, as in the window.
+- The result of a detection is not checked by anybody: look at the file you get, or make a project in the window first.
+- The segments are listed with whether each is exported. As in the export window, a last segment that runs to the end of the recording is left out unless it is the only one.
+- An existing output file is refused without `--force`; the input file and the video of a project are always refused.
+- When nothing would be removed (no commercials were found, or the project removes nothing), nothing is exported.
+- The quality of the re-encoded frames, where ffmpeg is and how the video is decoded come from [`config.toml`](configuration.md).
+- Ctrl+C cancels and removes the unfinished file; a second Ctrl+C ends the program at once.
+
+The exit code is 0 when the file was written, 1 on an error, 2 for a wrong command line and 130 when cancelled.
+
+### Other options
 
 `hdcut --get-tools` (`-gt`) downloads ffmpeg and ffprobe, the ones that are missing or out of date, and exits. `hdcut --get-tools --force` downloads them again. See [Requirements](install.md#requirements).
 

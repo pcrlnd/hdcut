@@ -181,6 +181,8 @@ pub struct Config {
     pub export_quality: f32,
     /// Folder of the last export; empty: the folder of the source.
     pub export_dir: String,
+    /// Also export a last segment that ends at the end of the file, when none are named.
+    pub export_last_segment: bool,
     /// Show the list of the removed parts.
     pub show_parts_list: bool,
     /// Show the waveform on the timeline.
@@ -213,6 +215,7 @@ impl Default for Config {
             export_container: ExportContainer::Source,
             export_quality: DEFAULT_EXPORT_QUALITY,
             export_dir: String::new(),
+            export_last_segment: false,
             show_parts_list: true,
             show_waveform: true,
             preview_fraction: DEFAULT_PREVIEW_FRACTION,
@@ -354,6 +357,7 @@ mod tests {
         assert_eq!((d.video_player, d.video_decoding, d.removed_parts, d.export_container), (VideoPlayer::Builtin, VideoDecoding::Gpu, RemovedParts::Skip, ExportContainer::Source));
         assert_eq!((d.detector.as_str(), d.export_quality, d.preview_fraction), ("general", 16.0, 0.62));
         assert_eq!((d.selection_mode, d.cut_preview_seconds), (SelectionMode::Remove, 3));
+        assert!(!d.export_last_segment);
         assert_eq!(Config::parse("").unwrap(), d);
         let c = Config {
             video_player: VideoPlayer::Mpv,
@@ -363,11 +367,12 @@ mod tests {
             selection_mode: SelectionMode::Keep,
             cut_preview_seconds: 7,
             export_container: ExportContainer::Mkv,
+            export_last_segment: true,
             show_waveform: false,
             ..Config::default()
         };
         let text = toml::to_string_pretty(&c).unwrap();
-        for line in ["video_player = \"mpv\"", "video_decoding = \"cpu\"", "mpv_path = \"/opt/mpv\"", "removed_parts = \"play\"", "selection_mode = \"keep\"", "cut_preview_seconds = 7", "export_container = \"mkv\""] {
+        for line in ["video_player = \"mpv\"", "video_decoding = \"cpu\"", "mpv_path = \"/opt/mpv\"", "removed_parts = \"play\"", "selection_mode = \"keep\"", "cut_preview_seconds = 7", "export_container = \"mkv\"", "export_last_segment = true"] {
             assert!(text.contains(line), "{line}");
         }
         assert_eq!(Config::parse(&text).unwrap(), c);

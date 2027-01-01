@@ -1,13 +1,15 @@
 //! The command line: parsing and the colored help.
 
-use crate::{console, markup};
-use std::ffi::OsString;
+use crate::{batch, console, markup};
+use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
 pub struct Args {
     pub files: Vec<PathBuf>,
     pub get_tools: bool,
     pub force: bool,
+    /// --input and --output: an export without a window.
+    pub export: Option<batch::Job>,
     /// -wb: overrides WGPU_BACKEND and hdcut's default.
     pub backends: Option<eframe::wgpu::Backends>,
     /// -wp: overrides WGPU_POWER_PREF.
@@ -80,7 +82,7 @@ fn parse_dx12_present(value: &str) -> eframe::wgpu::Dx12SwapchainKind {
 
 fn is_value_option(name: &str) -> bool {
     match name {
-        "-wb" | "--wgpu-backend" | "-wp" | "--wgpu-power" => true,
+        "-wb" | "--wgpu-backend" | "-wp" | "--wgpu-power" | "-d" | "--detection" => true,
         #[cfg(windows)]
         "-wd" | "--wgpu-dx12-present" => true,
         _ => false,
@@ -102,6 +104,22 @@ fn take_value(
     }
 }
 
+/// The path of `--input=PATH` and the like, also when it is not Unicode.
+fn inline_path(arg: &OsStr, prefixes: [&str; 2]) -> Option<PathBuf> {
+    let bytes = arg.as_encoded_bytes();
+    let value = prefixes.iter().find_map(|p| bytes.strip_prefix(p.as_bytes()))?;
+    // SAFETY: the bytes are split right after an ASCII prefix, which is a boundary of the encoding.
+    Some(PathBuf::from(unsafe { OsStr::from_encoded_bytes_unchecked(value) }))
+}
+
+/// The next argument as the path of an option.
+fn take_path(rest: &mut impl Iterator<Item = OsString>, opt: &str) -> PathBuf {
+    match rest.next() {
+        Some(v) => PathBuf::from(v),
+        None => usage_error(&format!("argument {opt}: expected one argument")),
+    }
+}
+
 /// Reads the command line. Prints help and the version and exits itself, and
 /// exits with 2 on a usage error.
 pub fn parse() -> Args {
@@ -109,13 +127,23 @@ pub fn parse() -> Args {
         files: Vec::new(),
         get_tools: false,
         force: false,
+        export: None,
         backends: None,
         power: None,
         #[cfg(windows)]
         dx12_present: None,
     };
+    let (mut input, mut output, mut detector, mut last_too) = (None, None, None, false);
     let mut rest = std::env::args_os().skip(1);
     while let Some(arg) = rest.next() {
+        if let Some(path) = inline_path(&arg, ["-i=", "--input="]) {
+            input = Some(path);
+            continue;
+        }
+        if let Some(path) = inline_path(&arg, ["-o=", "--output="]) {
+            output = Some(path);
+            continue;
+        }
         let Some(a) = arg.to_str() else {
             args.files.push(PathBuf::from(arg));
             continue;
@@ -135,6 +163,17 @@ pub fn parse() -> Args {
             }
             "-gt" | "--get-tools" => args.get_tools = true,
             "--force" => args.force = true,
+            "-i" | "--input" => input = Some(take_path(&mut rest, "-i/--input")),
+            "-o" | "--output" => output = Some(take_path(&mut rest, "-o/--output")),
+            "-d" | "--detection" => {
+                const OPT: &str = "-d/--detection";
+                let v = take_value(inline, &mut rest, OPT);
+                match batch::detector_of(&v) {
+                    Some(id) => detector = Some(id),
+                    None => invalid_choice(OPT, &v, "generic, ozonetv"),
+                }
+            }
+            "--export-last-segment" => last_too = true,
             "-wb" | "--wgpu-backend" => {
                 let v = take_value(inline, &mut rest, "-wb/--wgpu-backend");
                 args.backends = Some(parse_backends(&v));
@@ -156,12 +195,39 @@ pub fn parse() -> Args {
             _ => args.files.push(PathBuf::from(a)),
         }
     }
+    if input.is_some() != output.is_some() {
+        usage_error("-i/--input and -o/--output only work together");
+    }
+    if input.is_none() {
+        if detector.is_some() {
+            usage_error("-d/--detection only works with -i/--input");
+        }
+        if last_too {
+            usage_error("--export-last-segment only works with -i/--input");
+        }
+    } else {
+        if !args.files.is_empty() {
+            usage_error("-i/--input takes no other files");
+        }
+        if args.get_tools {
+            usage_error("-gt/--get-tools does not work with -i/--input");
+        }
+    }
     if args.get_tools {
         if !args.files.is_empty() {
             usage_error("-gt/--get-tools takes no files");
         }
-    } else if args.force {
-        usage_error("--force only works with -gt/--get-tools");
+    } else if args.force && input.is_none() {
+        usage_error("--force only works with -gt/--get-tools or -o/--output");
+    }
+    if let (Some(input), Some(output)) = (input, output) {
+        let Some(container) = batch::container_of(&output) else {
+            usage_error(&format!(
+                "argument -o/--output: unknown extension of '{}' (use mp4, m4v, mov, mkv, ts, m2ts or mts)",
+                markup::escape(&output.to_string_lossy())
+            ));
+        };
+        args.export = Some(batch::Job { input, output, container, detector, last_too, force: args.force });
     }
     // Only one video at a time: the first of several is opened.
     args.files.truncate(1);
@@ -216,7 +282,8 @@ fn usage() -> String {
         "[bold cyan]hdcut[/bold cyan] {ver}\n\n\
          [yellow]USAGE[/yellow]: [bold cyan]hdcut[/bold cyan] [{h}] [{v}] [{gt} [{force}]] \
          [{wb} {backend}] [{wp} {pref}]{wd}\n\
-         {pad}[{file} | {project}]",
+         {pad}[{file} | {project}]\n\
+         {export_pad}[bold cyan]hdcut[/bold cyan] {i} {file} {o} {file} [{d} {name}] [{last}] [{force}]",
         ver = crate::app::VERSION,
         h = g("-h"),
         v = g("-v"),
@@ -229,6 +296,12 @@ fn usage() -> String {
         pad = " ".repeat(14),
         file = m("FILE"),
         project = m("PROJECT"),
+        export_pad = " ".repeat(7),
+        i = g("-i"),
+        o = g("-o"),
+        d = g("-d"),
+        name = m("NAME"),
+        last = g("--export-last-segment"),
     )
 }
 
@@ -280,7 +353,44 @@ fn help() -> String {
         row(
             &g("--force"),
             7,
-            &[format!("with {}: download all of them again", g("-gt"))],
+            &[
+                format!("with {}: download all of them again", g("-gt")),
+                format!("with {}: replace an existing file", g("-o")),
+            ],
+        ),
+        row(
+            &format!("{}, {} {}", g("-i"), g("--input"), m("FILE")),
+            16,
+            &[
+                "export this video or project without a window,".to_string(),
+                format!("needs {}", g("-o")),
+            ],
+        ),
+        row(
+            &format!("{}, {} {}", g("-o"), g("--output"), m("FILE")),
+            17,
+            &[
+                "the file to write, its extension chooses the".to_string(),
+                "container: mp4, mkv or ts (also m4v, mov,".to_string(),
+                "m2ts, mts)".to_string(),
+            ],
+        ),
+        row(
+            &format!("{}, {} {}", g("-d"), g("--detection"), m("NAME")),
+            20,
+            &[
+                options_line(&["generic", "ozonetv"]),
+                default_line(&format!("{} for a video, none for a project", m("generic"))),
+                format!("with {}: the commercial detector to run", g("-i")),
+            ],
+        ),
+        row(
+            &g("--export-last-segment"),
+            21,
+            &[
+                format!("with {}: also export the last segment when it", g("-i")),
+                "runs to the end of the recording".to_string(),
+            ],
         ),
         row(
             &format!("{}, {} {}", g("-wb"), g("--wgpu-backend"), m("BACKEND")),
@@ -333,7 +443,7 @@ fn help() -> String {
 
     format!(
         "{usage}\n\n[yellow]FILES[/yellow]:\n{files}\n\n[yellow]FLAGS[/yellow]:\n{flags}\n\n\
-         Ctrl+C in the console closes the window.",
+         Ctrl+C in the console closes the window, or cancels an export without one.",
         usage = usage(),
         flags = flags.join("\n"),
     )

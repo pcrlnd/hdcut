@@ -17,13 +17,14 @@ mod video;
 #[cfg(test)]
 mod tests;
 
+use crate::audio_cut::{self, Stretch};
 use crate::ffmpeg::{self, Tools};
 use crate::i18n::{tr, trf};
 use crate::index::{self, Index};
 use crate::media::{Container, MediaInfo};
 use crate::plan::{ExportPlan, Piece};
 use crossbeam_channel::{Receiver, SendTimeoutError};
-use remux::{Fit, Jump, OPEN, Span};
+use remux::{Fit, Jump, OPEN, Span, WRAP_SECONDS};
 use serde_json::Value;
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -138,7 +139,7 @@ impl Drop for Temporary {
     }
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     let full = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
     #[cfg(unix)]
     {
@@ -184,8 +185,7 @@ fn major_version(line: &str) -> Option<(u32, &str)> {
 }
 
 fn check_version(tools: &Tools) -> Result<(), String> {
-    let out = ffmpeg::command(&tools.ffmpeg)
-        .arg("-version")
+    let out = ffmpeg::own_group(ffmpeg::command(&tools.ffmpeg).arg("-version"))
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .output()
@@ -217,7 +217,7 @@ struct Streams {
 }
 
 fn streams(tools: &Tools, path: &Path) -> Result<Streams, String> {
-    let out = ffmpeg::command(&tools.ffprobe)
+    let out = ffmpeg::own_group(&mut ffmpeg::command(&tools.ffprobe))
         .args(["-v", "error", "-print_format", "json", "-show_streams", "-show_programs"])
         .arg(path)
         .stdout(Stdio::piped())
@@ -259,60 +259,89 @@ fn streams(tools: &Tools, path: &Path) -> Result<Streams, String> {
 /// The stretches that stay, for the video (times of the index) and for the other streams
 /// (the file's own times), both counted from the container start.
 fn spans(index: &Index, plan: &ExportPlan, second: i64) -> (Vec<Span>, Vec<Span>, f64) {
-    let tick = index.time_base.0 as f64 / index.time_base.1 as f64;
-    let wrap = index::WRAP as f64 * tick;
     let total = index.len();
-    // Where the clock of the recording jumps, the file's times differ from the index's.
-    let off = |n: u32| {
-        let raw = index.raw_pts(n) as f64 * tick;
-        let d = index.frames[n as usize].pts as f64 * tick - raw;
-        if index.wraps() { d - (d / wrap).round() * wrap } else { d }
-    };
-    // The first frame of every clock but the first one.
-    let jumps: Vec<u32> = (1..total).filter(|&n| (off(n) - off(n - 1)).abs() >= 0.5).collect();
-    // The jump at frame `n`, with the time of `frame` on the clock of that frame.
-    let jump = |n: u32, frame: u32, length: f64| {
-        let packet = index.frames.get(n as usize).and_then(|f| index.packets.get(f.packet as usize));
-        let pos = packet.map(|p| p.pos).filter(|&p| p >= 0)?;
-        Some(Jump { pos, time: index.time(frame) - off(frame) + length, tail: second })
-    };
-    let (mut video, mut other) = (Vec::new(), Vec::new());
+    let mut video = Vec::new();
     let mut done = 0.0;
     for range in &plan.kept {
         let (s, e) = (range.start, range.end);
-        let from = if s == 0 { index.time(0).min(0.0) } else { index.time(s) };
-        let to = if e < total { index.time(e) } else { index.end_time() };
+        let (from, to) = audio_cut::kept_times(index, range);
         let shift = from - done;
         done += to - from;
-        let open = |n: u32, t: f64| if n == total { OPEN } else { t };
         let first = if s == 0 { -OPEN } else { from };
         video.push(Span {
             from: first - index.frame_duration() / 2.0,
-            to: open(e, to - index.frame_duration() / 2.0),
+            to: if e == total { OPEN } else { to - index.frame_duration() / 2.0 },
             shift,
             after: None,
             before: None,
         });
+    }
+    (video, stream_spans(index, plan, second, None), done)
+}
+
+/// The spans of a stream other than the video; with `stretches` (one for each kept range) those of
+/// an audio stream, which is cut between its own packets.
+fn stream_spans(index: &Index, plan: &ExportPlan, second: i64, stretches: Option<&[Stretch]>) -> Vec<Span> {
+    let total = index.len();
+    // Where the clock of the recording jumps, the file's times differ from the index's.
+    let jumps = index.clock_jumps();
+    // The jump at frame `n`, with the time of `frame` on the clock of that frame.
+    let jump = |n: u32, frame: u32, length: f64| {
+        let packet = index.frames.get(n as usize).and_then(|f| index.packets.get(f.packet as usize));
+        let pos = packet.map(|p| p.pos).filter(|&p| p >= 0)?;
+        Some(Jump { pos, time: index.time(frame) - index.clock_offset(frame) + length, tail: second })
+    };
+    let mut out = Vec::new();
+    let mut done = 0.0;
+    for (k, range) in plan.kept.iter().enumerate() {
+        let (s, e) = (range.start, range.end);
+        let (from, to) = audio_cut::kept_times(index, range);
+        let shift = from - done;
+        done += to - from;
+        let stretch = stretches.and_then(|all| all.get(k));
+        if stretch.is_some_and(|t| t.packets.is_empty()) {
+            continue;
+        }
+        let extra = stretch.map_or(0.0, |t| t.extra);
         let mut begin = s;
         while begin < e {
             let clock = jumps.partition_point(|&j| j <= begin);
             let n = jumps.get(clock).map_or(e, |&j| j.min(e));
-            let current = off(begin);
-            // (`first` is the start of the file, or a time of the index, which is not the file's
-            // own time behind a jump.)
-            let a = if begin == 0 { first } else { index.time(begin) - current };
-            let b = if n == e { open(e, to - current) } else { index.time(n - 1) - current + index.frame_duration() };
-            other.push(Span {
-                from: a,
-                to: b,
-                shift: shift - current,
-                after: clock.checked_sub(1).and_then(|k| jump(jumps[k], jumps[k], 0.0)),
-                before: jumps.get(clock).and_then(|&j| jump(j, j - 1, index.frame_duration())),
+            let current = index.clock_offset(begin);
+            // (A time of the index is not the file's own time behind a jump.)
+            let a = match stretch {
+                Some(t) if begin == s => {
+                    if t.from.is_finite() { t.from - current } else { -OPEN }
+                }
+                _ if begin == 0 => -OPEN,
+                _ => index.time(begin) - current,
+            };
+            let b = match stretch {
+                Some(t) if n == e => {
+                    if t.to.is_finite() { t.to - current } else { OPEN }
+                }
+                _ if n < e => index.time(n - 1) - current + index.frame_duration(),
+                _ if n == total => OPEN,
+                _ => to - current,
+            };
+            // The filters fold a packet's time into one turn of the clock: the span's times go into the same one.
+            let turn = if index.wraps() {
+                ((index.time(begin) - current + 3600.0) / WRAP_SECONDS).floor() * WRAP_SECONDS
+            } else {
+                0.0
+            };
+            let folded = |j: Jump| Jump { time: j.time - turn, ..j };
+            out.push(Span {
+                from: if a > -OPEN { a - turn } else { a },
+                to: if b < OPEN { b - turn } else { b },
+                shift: shift - current + extra,
+                after: clock.checked_sub(1).and_then(|k| jump(jumps[k], jumps[k], 0.0)).map(folded),
+                before: jumps.get(clock).and_then(|&j| jump(j, j - 1, index.frame_duration())).map(folded),
             });
             begin = n;
         }
     }
-    (video, other, done)
+    out
 }
 
 /// The most frames decoded before a frame and shown after it: max_num_reorder_frames.
@@ -577,7 +606,9 @@ impl Job {
         let mut out_streams = vec![media.video.stream_index];
         let mut text_subtitles = Vec::new();
         let mut attachments = Vec::new();
-        let (mut audio, mut subtitles) = (0, 0);
+        // The source streams of the output's audio, in its order.
+        let mut audio = Vec::new();
+        let mut subtitles = 0;
         for s in &info.list {
             let subtitle = s.kind == "subtitle";
             match s.kind.as_str() {
@@ -612,7 +643,7 @@ impl Job {
                         }
                         subtitles += 1;
                     } else {
-                        audio += 1;
+                        audio.push(s.index);
                     }
                     out_streams.push(s.index);
                 }
@@ -633,16 +664,25 @@ impl Job {
         }
         let filter = remux::video_filter(&video_spans, mkv::AHEAD_BIAS_NS as f64 * 1e-9, frame);
         long.push(&mut command, "bsf:v", filter).map_err(Fail::Other)?;
-        let filter = format!(
-            "noise=amount=0:drop='{}',{}",
-            remux::drop_expression(&other_spans, index.wraps()),
-            remux::shift_filter(&other_spans, index.wraps())
-        );
-        if audio > 0 {
-            long.push(&mut command, "bsf:a", filter.clone()).map_err(Fail::Other)?;
+        let filter = |spans: &[Span]| {
+            format!(
+                "noise=amount=0:drop='{}',{}",
+                remux::drop_expression(spans, index.wraps()),
+                remux::shift_filter(spans, index.wraps())
+            )
+        };
+        for (n, &stream) in audio.iter().enumerate() {
+            let value = match index.audio_track(stream) {
+                Some(track) => {
+                    let stretches = audio_cut::stretches(index, track, &plan.kept);
+                    filter(&stream_spans(index, plan, second, Some(&stretches)))
+                }
+                None => filter(&other_spans),
+            };
+            long.push(&mut command, &format!("bsf:a:{n}"), value).map_err(Fail::Other)?;
         }
         if subtitles > 0 {
-            long.push(&mut command, "bsf:s", filter).map_err(Fail::Other)?;
+            long.push(&mut command, "bsf:s", filter(&other_spans)).map_err(Fail::Other)?;
         }
         command.args(["-max_muxing_queue_size", "4096"]);
         match target {
@@ -678,7 +718,7 @@ impl Job {
         }
         command.arg(&temporary.0);
         command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
-        let mut child = command.spawn().map_err(|e| Fail::Other(trf!("Could not run ffmpeg: {error}", error = e)))?;
+        let mut child = ffmpeg::own_group(&mut command).spawn().map_err(|e| Fail::Other(trf!("Could not run ffmpeg: {error}", error = e)))?;
         let (Some(stdin), Some(stderr)) = (child.stdin.take(), child.stderr.take()) else {
             let _ = child.kill();
             return Err(Fail::Other(trf!("Could not run ffmpeg: {error}", error = "no pipe")));
@@ -870,7 +910,7 @@ impl Job {
             &["-count_packets", "-show_entries", "stream=nb_read_packets"]
         };
         let failed = |e: std::io::Error| Fail::Other(trf!("Could not run ffprobe: {error}", error = e));
-        let child = ffmpeg::command(&self.tools.ffprobe)
+        let child = ffmpeg::own_group(&mut ffmpeg::command(&self.tools.ffprobe))
             .args(["-v", "error", "-select_streams", "v:0"])
             .args(entry)
             .args(["-of", "default=nw=1:nk=1"])

@@ -1,4 +1,5 @@
-//! The console: a short log when hdcut is started from a command line, and Ctrl+C to quit.
+//! The console: a short log when hdcut is started from a command line, and Ctrl+C to quit, or to
+//! cancel an export from the command line (`init_batch`).
 //!
 //! On Windows the program is a console program, so a shell waits for it and
 //! shows its log. Its manifest asks Windows 11 24H2 and later not to open a
@@ -15,6 +16,9 @@ static QUIT: AtomicBool = AtomicBool::new(false);
 /// Ctrl+C was pressed: the next one ends the program at once.
 static PRESSED: AtomicBool = AtomicBool::new(false);
 static CTX: OnceLock<egui::Context> = OnceLock::new();
+/// Set by `init_batch`: there is no window, and Ctrl+C is handled all the same.
+#[cfg(windows)]
+static BATCH: AtomicBool = AtomicBool::new(false);
 
 /// Prints one line to the console, if there is one.
 pub fn log(text: impl std::fmt::Display) {
@@ -23,7 +27,8 @@ pub fn log(text: impl std::fmt::Display) {
     let _ = out.flush();
 }
 
-/// True once for each Ctrl+C in the console: the window should close (and save the settings).
+/// True once for each Ctrl+C in the console: the window should close (and save the settings), or
+/// the command-line export should be cancelled.
 pub fn quit_requested() -> bool {
     QUIT.swap(false, Ordering::Relaxed)
 }
@@ -62,7 +67,7 @@ extern "C" fn on_sigint(_signal: libc::c_int) {
 
 #[cfg(windows)]
 mod win {
-    use super::{CTX, PRESSED, QUIT};
+    use super::{BATCH, CTX, PRESSED, QUIT};
     use std::sync::atomic::Ordering;
 
     #[link(name = "kernel32")]
@@ -122,7 +127,8 @@ mod win {
     }
 
     unsafe extern "system" fn on_ctrl(_kind: u32) -> i32 {
-        // The first Ctrl+C closes the window normally; a second one ends the program at once.
+        // The first Ctrl+C closes the window normally or cancels the export; a second one ends the
+        // program at once.
         if PRESSED.swap(true, Ordering::Relaxed) {
             return 0;
         }
@@ -132,7 +138,8 @@ mod win {
                 ctx.request_repaint();
                 1
             }
-            None => 0,
+            // Without a window: only the command-line export can act on it.
+            None => i32::from(BATCH.load(Ordering::Relaxed)),
         }
     }
 
@@ -164,8 +171,14 @@ mod win {
             if GetConsoleProcessList(ids.as_mut_ptr(), ids.len() as u32) == 1 && !parent_is_wsl() {
                 FreeConsole();
             } else {
-                SetConsoleCtrlHandler(Some(on_ctrl), 1);
+                handle_ctrl_c();
             }
+        }
+    }
+
+    pub fn handle_ctrl_c() {
+        unsafe {
+            SetConsoleCtrlHandler(Some(on_ctrl), 1);
         }
     }
 }
@@ -183,6 +196,22 @@ pub fn init() {
     #[cfg(windows)]
     win::init();
     #[cfg(unix)]
+    handle_sigint();
+}
+
+/// Ctrl+C for a command-line export, which has no window; the console is never released.
+pub fn init_batch() {
+    #[cfg(windows)]
+    {
+        BATCH.store(true, Ordering::Relaxed);
+        win::handle_ctrl_c();
+    }
+    #[cfg(unix)]
+    handle_sigint();
+}
+
+#[cfg(unix)]
+fn handle_sigint() {
     unsafe {
         libc::signal(libc::SIGINT, on_sigint as extern "C" fn(libc::c_int) as libc::sighandler_t);
     }

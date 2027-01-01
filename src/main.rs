@@ -3,6 +3,8 @@
 
 mod app;
 mod audio;
+mod audio_cut;
+mod batch;
 mod cli;
 mod config;
 mod console;
@@ -37,7 +39,10 @@ fn main() -> eframe::Result {
     if args.get_tools {
         std::process::exit(tools::run_cli(args.force));
     }
-    // After the command-line-only actions (-h, -v, -gt): only the GUI start may release the console.
+    if let Some(job) = args.export {
+        std::process::exit(batch::run(job));
+    }
+    // After the command-line-only actions (-h, -v, -gt, --input): only the GUI start may release the console.
     console::init();
     console::log(format!("hdcut {} (Ctrl+C to quit)", app::VERSION));
     let cfg = config::Config::load();

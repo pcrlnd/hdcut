@@ -121,6 +121,7 @@ impl Run {
         command.args(["-avoid_negative_ts", "disabled"]);
         command.args(["-muxdelay", "0", "-muxpreload", "0", "-mpegts_copyts", "1", "-f", "mpegts", "pipe:1"]);
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        ffmpeg::own_group(&mut command);
         let mut feed = spec
             .spawn(command, video.stream_id)
             .map_err(|e| Fail::Other(trf!("Could not run ffmpeg: {error}", error = e)))?;

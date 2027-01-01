@@ -62,6 +62,7 @@ pub struct AudioInfo {
     pub channels: u32,
     pub layout: String,
     pub sample_rate: u32,
+    pub time_base: (u32, u32),
     pub language: String,
     pub title: String,
 }
@@ -236,6 +237,7 @@ fn parse(json: &Value, path: &Path, size: u64, modified: u64) -> Result<MediaInf
                 channels: s["channels"].as_u64().unwrap_or(0) as u32,
                 layout: text(s, "channel_layout"),
                 sample_rate: number(s, "sample_rate").unwrap_or(0.0) as u32,
+                time_base: ratio(&text(s, "time_base")).unwrap_or((1, 90000)),
                 language: text(tags, "language"),
                 title: text(tags, "title"),
             }),

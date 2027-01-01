@@ -25,6 +25,7 @@ Settings are stored in `config.toml` next to the binary; on macOS, when hdcut ru
 | `export_container` | Container of the export: `"source"` (that of the opened file), `"mkv"`, `"mp4"` or `"ts"` | `"source"` |
 | `export_quality` | Quality of the re-encoded frames, 0 to 40; lower is better | `16.0` |
 | `export_dir` | Folder of the export; empty: the folder of the opened file | `""` |
+| `export_last_segment` | Also export the last segment when it runs to the end of the recording (export window; the command line has `--export-last-segment`) | `false` |
 | `show_parts_list` | Show the list of removed parts | `true` |
 | `show_waveform` | Show the audio waveform on the timeline | `true` |
 | `preview_fraction` | Fraction of the window height used by the preview picture | `0.62` |

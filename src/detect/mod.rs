@@ -22,6 +22,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 /// What a cancelled detection fails with (the same text as for the index).
 pub const CANCELLED: &str = crate::index::CANCELLED;
 
+/// What a manual part leaves of a found range is dropped when shorter than this, in seconds.
+pub const MIN_LEFTOVER: f64 = 10.0;
+
 /// What a detector works on.
 pub struct Context<'a> {
     pub tools: &'a Tools,
